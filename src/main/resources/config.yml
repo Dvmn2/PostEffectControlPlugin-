@@ -75,7 +75,7 @@ presets:
         intensity: 0.6
       - effect: wobble
         intensity: 0.35
-  deep-freeze:
+  deep_freeze:
     display-name: Deep freeze
     layers:
       - effect: freeze
