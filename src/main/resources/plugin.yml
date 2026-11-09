@@ -1,4 +1,5 @@
 name: PostEffectControlPlugin
+description: Gives players individual post-processing effects through the PostEffectControl client mod.
 version: '${version}'
 
 main: net.dvmn2.posteffectcontrolplugin.PostEffectControlPlugin
@@ -9,9 +10,22 @@ authors: [ DVMN2 ]
 softdepend: [ ResourceControlPlugin ]
 
 permissions:
-  posteffect.admin:
-    description: Доступ к командам /posteffect
+  posteffectcontrol.give:
+    description: Give and remove effects (give, remove, clear)
     default: op
-  posteffect.bypass:
-    description: Не кикается за отсутствие клиентского мода PostEffectControl (если включён require-client-mod)
+  posteffectcontrol.view:
+    description: Inspect effects and players (get, list, info)
+    default: op
+  posteffectcontrol.reload:
+    description: Use /posteffectcontrol reload
+    default: op
+  posteffectcontrol.bypass:
+    description: Not kicked for missing the PostEffectControl client mod
     default: false
+  posteffectcontrol.admin:
+    description: All administrative PostEffectControl permissions
+    default: op
+    children:
+      posteffectcontrol.give: true
+      posteffectcontrol.view: true
+      posteffectcontrol.reload: true

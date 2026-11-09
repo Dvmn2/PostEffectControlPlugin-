@@ -1,326 +1,315 @@
 package net.dvmn2.posteffectcontrolplugin;
 
-import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.configuration.file.YamlConfiguration;
+import net.dvmn2.posteffectcontrolplugin.api.ApplyOptions;
+import net.dvmn2.posteffectcontrolplugin.model.Applied;
+import net.dvmn2.posteffectcontrolplugin.model.ApplyResult;
+import net.dvmn2.posteffectcontrolplugin.model.EffectDef;
+import net.dvmn2.posteffectcontrolplugin.storage.EffectStore;
+import net.dvmn2.posteffectcontrolplugin.util.Durations;
+import net.dvmn2.posteffectcontrolplugin.util.Values;
+import org.bukkit.Bukkit;
+import org.bukkit.scheduler.BukkitTask;
+import org.jetbrains.annotations.Nullable;
 
-import java.io.File;
-import java.io.IOException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
- * Хранит назначенные эффекты каждого игрока (в том числе офлайн), считает истечение,
- * сохраняет в effects.yml. Все методы вызываются из основного потока.
+ * Owns the effects granted to each player (offline ones too), works out expiry and saves them to
+ * effects.yml. Main thread only; disk writes happen asynchronously.
  */
 public final class EffectManager {
 
-    public enum ApplyResult {OK, UNKNOWN, LIMIT}
+    /**
+     * Period of the flush of unsaved changes, ticks (30 seconds).
+     */
+    private static final long FLUSH_INTERVAL_TICKS = 600L;
+    private static final int PARAM_NAME_LENGTH = 2;
 
     private final PostEffectControlPlugin plugin;
+    private final Supplier<PostEffectSettings> settings;
+    private final Supplier<EffectRegistry> registry;
+    private final EffectStore store;
     private final Map<UUID, LinkedHashMap<String, Applied>> data = new HashMap<>();
-    private boolean dirty;
 
-    public EffectManager(PostEffectControlPlugin plugin) {
+    private @Nullable BukkitTask flushTask;
+    private boolean dirty;
+    private long sequence;
+
+    public EffectManager(PostEffectControlPlugin plugin, Supplier<PostEffectSettings> settings,
+                         Supplier<EffectRegistry> registry) {
         this.plugin = plugin;
+        this.settings = settings;
+        this.registry = registry;
+        this.store = new EffectStore(plugin.getDataFolder(), plugin.getLogger());
     }
 
-    // ------------------------------------------------------------------
-    // Выдача / снятие
-    // ------------------------------------------------------------------
+    /**
+     * Loads grants from disk, replacing the in-memory state.
+     */
+    public void load() {
+        data.clear();
+        EffectRegistry current = registry.get();
+        data.putAll(store.load(System.currentTimeMillis(),
+                id -> current.findBuiltin(id) != null || EffectRegistry.isCustomId(id)));
+        dirty = false;
+    }
 
     /**
-     * @param durationMs длительность в мс, -1 — бессрочно
+     * Starts the periodic flush of unsaved changes.
+     */
+    public void start() {
+        flushTask = Bukkit.getScheduler().runTaskTimer(plugin, this::flushAsync,
+                FLUSH_INTERVAL_TICKS, FLUSH_INTERVAL_TICKS);
+    }
+
+    /**
+     * Stops the flush task and writes unsaved changes synchronously.
+     */
+    public void shutdown() {
+        if (flushTask != null) {
+            flushTask.cancel();
+            flushTask = null;
+        }
+        flushNow();
+    }
+
+    /**
+     * Writes unsaved changes, then re-reads the file (hand edits).
+     */
+    public void reload() {
+        flushNow();
+        load();
+    }
+
+    /**
+     * Grants an effect or a preset to a player.
+     *
+     * @param durationMs duration in milliseconds, {@link Durations#INFINITE} for never
      */
     public ApplyResult apply(UUID uuid, String name, long durationMs, ApplyOptions options) {
         String key = name.toLowerCase(Locale.ROOT);
-        EffectLibrary library = plugin.getLibrary();
-        EffectLibrary.Preset preset = library.preset(key);
-        EffectDef def = library.effect(key);
-        boolean custom = def == null && preset == null && EffectLibrary.isCustomId(key);
+        EffectRegistry reg = registry.get();
+        EffectRegistry.Preset preset = reg.findPreset(key);
+        EffectDef def = reg.findBuiltin(key);
+        boolean custom = def == null && preset == null && EffectRegistry.isCustomId(key);
         if (preset == null && def == null && !custom) {
             return ApplyResult.UNKNOWN;
         }
 
         List<Applied.Layer> layers = new ArrayList<>();
         if (preset != null) {
-            for (EffectLibrary.PresetLayer pl : preset.layers()) {
-                EffectDef layerDef = library.effect(pl.effectId());
-                if (layerDef != null) {
-                    float[] params = layerDef.defaultParams();
-                    for (Map.Entry<String, Float> e : pl.params().entrySet()) {
-                        applyParam(layerDef, params, e.getKey(), e.getValue());
-                    }
-                    layers.add(new Applied.Layer(layerDef.id(), pl.intensity() * layerDef.defaultIntensity(),
-                            pl.color() != null ? pl.color() : layerDef.defaultColor(), params, Map.of()));
-                } else if (EffectLibrary.isCustomId(pl.effectId())) {
-                    layers.add(rawLayer(pl.effectId(), pl.intensity(), pl.color() != null ? pl.color() : Applied.COLOR_UNSET,
-                            Map.of(), pl.params()));
-                }
-            }
+            addPresetLayers(layers, reg, preset);
         } else if (def != null) {
-            float[] params = def.defaultParams();
-            for (Map.Entry<Integer, Float> e : options.paramsByIndex.entrySet()) {
-                applyParam(def, params, "p" + e.getKey(), e.getValue());
-            }
-            for (Map.Entry<String, Float> e : options.paramsByName.entrySet()) {
-                applyParam(def, params, e.getKey(), e.getValue());
-            }
-            layers.add(new Applied.Layer(def.id(), def.defaultIntensity(),
-                    options.color != null ? options.color : def.defaultColor(), params, Map.of()));
+            layers.add(builtinLayer(def, options));
         } else {
-            layers.add(rawLayer(key, 1f, options.color != null ? options.color : Applied.COLOR_UNSET,
-                    options.paramsByIndex, options.paramsByName));
+            Integer color = options.color();
+            layers.add(rawLayer(key, 1f, color == null ? Applied.COLOR_UNSET : color,
+                    options.paramsByIndex(), options.paramsByName()));
         }
         if (layers.isEmpty()) {
             return ApplyResult.UNKNOWN;
         }
 
-        LinkedHashMap<String, Applied> map = data.computeIfAbsent(uuid, k -> new LinkedHashMap<>());
+        LinkedHashMap<String, Applied> grants = data.computeIfAbsent(uuid, k -> new LinkedHashMap<>());
         int others = 0;
-        for (Applied a : map.values()) {
-            if (!a.source().equals(key)) {
-                others += a.layers().size();
+        for (Applied other : grants.values()) {
+            if (!other.source().equals(key)) {
+                others += other.layers().size();
             }
         }
-        int max = Math.max(1, plugin.getConfig().getInt("limits.max-layers-per-player", 12));
-        if (others + layers.size() > max) {
+        PostEffectSettings current = settings.get();
+        if (others + layers.size() > current.maxLayersPerPlayer()) {
             return ApplyResult.LIMIT;
         }
 
-        int fadeIn = options.fadeInMs != null ? options.fadeInMs : plugin.getConfig().getInt("settings.default-fade-in-ms", 600);
-        int fadeOut = options.fadeOutMs != null ? options.fadeOutMs : plugin.getConfig().getInt("settings.default-fade-out-ms", 800);
-        float intensity = options.intensity != null ? EffectLibrary.clamp01(options.intensity) : 1f;
-        long end = durationMs < 0 ? -1L : System.currentTimeMillis() + durationMs;
+        int fadeIn = options.fadeInMs() != null ? options.fadeInMs() : current.defaultFadeInMs();
+        int fadeOut = options.fadeOutMs() != null ? options.fadeOutMs() : current.defaultFadeOutMs();
+        float intensity = options.intensity() != null ? options.intensity() : 1f;
+        long clamped = durationMs < 0 ? Durations.INFINITE : Math.min(durationMs, Durations.MAX_MILLIS);
+        long end = clamped < 0 ? Durations.INFINITE : System.currentTimeMillis() + clamped;
 
-        map.remove(key); // повторная выдача уходит в конец (верхний слой)
-        map.put(key, new Applied(key, List.copyOf(layers), intensity, end, Math.max(0, fadeIn), Math.max(0, fadeOut)));
+        // Granting again moves the grant to the end, which is the top layer.
+        grants.remove(key);
+        grants.put(key, new Applied(key, layers, intensity, end, fadeIn, fadeOut));
         dirty = true;
         return ApplyResult.OK;
     }
 
     /**
-     * Слой эффекта из ресурспака: значения по умолчанию неизвестны серверу, поэтому незаданное остаётся
-     * «пустым» (NaN / COLOR_UNSET), а параметры по имени сохраняются как есть до отправки.
-     * Ключи вида pN (по индексу) сразу кладутся в params.
+     * Removes one grant; returns false when the player had none with this name.
      */
-    private static Applied.Layer rawLayer(String id, float intensity, int color, Map<?, Float> byIndexOrName,
-                                          Map<String, Float> byName) {
-        float[] params = Applied.unsetParams();
-        Map<String, Float> named = new LinkedHashMap<>();
-        for (Map.Entry<?, Float> e : byIndexOrName.entrySet()) {
-            if (e.getKey() instanceof Integer index) {
-                if (index >= 0 && index < params.length) {
-                    params[index] = e.getValue();
-                }
-            } else {
-                putNamedOrIndexed(params, named, e.getKey().toString(), e.getValue());
-            }
-        }
-        for (Map.Entry<String, Float> e : byName.entrySet()) {
-            putNamedOrIndexed(params, named, e.getKey(), e.getValue());
-        }
-        return new Applied.Layer(id, intensity, color, params, Map.copyOf(named));
-    }
-
-    private static void putNamedOrIndexed(float[] params, Map<String, Float> named, String name, float value) {
-        String n = name.toLowerCase(Locale.ROOT);
-        if (n.length() == 2 && n.charAt(0) == 'p' && Character.isDigit(n.charAt(1)) && n.charAt(1) - '0' < params.length) {
-            params[n.charAt(1) - '0'] = value;
-        } else {
-            named.put(n, value);
-        }
-    }
-
-    private static void applyParam(EffectDef def, float[] params, String name, float value) {
-        int index = -1;
-        EffectDef.ParamDef pd = def.param(name);
-        if (pd != null) {
-            index = pd.index();
-        } else if (name.length() == 2 && name.charAt(0) == 'p' && Character.isDigit(name.charAt(1))) {
-            index = name.charAt(1) - '0';
-            pd = def.paramByIndex(index);
-        }
-        if (index < 0 || index >= EffectDef.PARAM_COUNT) {
-            return;
-        }
-        params[index] = pd != null ? Math.max(pd.min(), Math.min(pd.max(), value)) : value;
-    }
-
     public boolean remove(UUID uuid, String name) {
-        LinkedHashMap<String, Applied> map = data.get(uuid);
-        if (map == null || map.remove(name.toLowerCase(Locale.ROOT)) == null) {
+        LinkedHashMap<String, Applied> grants = data.get(uuid);
+        if (grants == null || grants.remove(name.toLowerCase(Locale.ROOT)) == null) {
             return false;
+        }
+        if (grants.isEmpty()) {
+            data.remove(uuid);
         }
         dirty = true;
         return true;
     }
 
+    /**
+     * Removes every grant of a player; returns false when there was none.
+     */
     public boolean clear(UUID uuid) {
-        LinkedHashMap<String, Applied> map = data.remove(uuid);
-        if (map == null || map.isEmpty()) {
+        LinkedHashMap<String, Applied> grants = data.remove(uuid);
+        if (grants == null || grants.isEmpty()) {
             return false;
         }
         dirty = true;
         return true;
     }
 
+    /**
+     * Returns the grants of a player in grant order (the last one is on top).
+     */
     public List<Applied> get(UUID uuid) {
-        LinkedHashMap<String, Applied> map = data.get(uuid);
-        return map == null ? List.of() : List.copyOf(map.values());
+        LinkedHashMap<String, Applied> grants = data.get(uuid);
+        return grants == null ? List.of() : List.copyOf(grants.values());
     }
 
-    /** Убирает истёкшие назначения. @return игроки, у которых что-то истекло. */
+    /**
+     * Removes expired grants.
+     *
+     * @return players that lost something
+     */
     public Set<UUID> expire(long now) {
         Set<UUID> changed = new HashSet<>();
-        Iterator<Map.Entry<UUID, LinkedHashMap<String, Applied>>> it = data.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<UUID, LinkedHashMap<String, Applied>> e = it.next();
-            boolean any = e.getValue().values().removeIf(a -> a.expired(now));
-            if (any) {
-                changed.add(e.getKey());
+        Iterator<Map.Entry<UUID, LinkedHashMap<String, Applied>>> iterator = data.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<UUID, LinkedHashMap<String, Applied>> entry = iterator.next();
+            if (entry.getValue().values().removeIf(applied -> applied.isExpired(now))) {
+                changed.add(entry.getKey());
                 dirty = true;
             }
-            if (e.getValue().isEmpty()) {
-                it.remove();
+            if (entry.getValue().isEmpty()) {
+                iterator.remove();
             }
         }
         return changed;
     }
 
-    // ------------------------------------------------------------------
-    // Сохранение
-    // ------------------------------------------------------------------
-
-    private File file() {
-        return new File(plugin.getDataFolder(), "effects.yml");
+    private void addPresetLayers(List<Applied.Layer> layers, EffectRegistry reg, EffectRegistry.Preset preset) {
+        for (EffectRegistry.PresetLayer presetLayer : preset.layers()) {
+            EffectDef layerDef = reg.findBuiltin(presetLayer.effectId());
+            Integer color = presetLayer.color();
+            if (layerDef != null) {
+                float[] params = layerDef.defaultParams();
+                for (Map.Entry<String, Float> entry : presetLayer.params().entrySet()) {
+                    setParam(layerDef, params, entry.getKey(), entry.getValue());
+                }
+                layers.add(new Applied.Layer(layerDef.id(), presetLayer.intensity() * layerDef.defaultIntensity(),
+                        color != null ? color : layerDef.defaultColor(), params, Map.of()));
+            } else if (EffectRegistry.isCustomId(presetLayer.effectId())) {
+                layers.add(rawLayer(presetLayer.effectId(), presetLayer.intensity(),
+                        color != null ? color : Applied.COLOR_UNSET, Map.of(), presetLayer.params()));
+            }
+        }
     }
 
-    public void load() {
-        data.clear();
-        File f = file();
-        if (!f.isFile()) {
+    private static Applied.Layer builtinLayer(EffectDef def, ApplyOptions options) {
+        float[] params = def.defaultParams();
+        for (Map.Entry<Integer, Float> entry : options.paramsByIndex().entrySet()) {
+            setParam(def, params, "p" + entry.getKey(), entry.getValue());
+        }
+        for (Map.Entry<String, Float> entry : options.paramsByName().entrySet()) {
+            setParam(def, params, entry.getKey(), entry.getValue());
+        }
+        Integer color = options.color();
+        return new Applied.Layer(def.id(), def.defaultIntensity(), color != null ? color : def.defaultColor(),
+                params, Map.of());
+    }
+
+    /**
+     * A layer of a pack effect: the server does not know the defaults, so unset values stay "empty" (NaN and
+     * {@link Applied#COLOR_UNSET}) and parameters given by name are kept until sending. Keys like pN go to
+     * the parameter array right away.
+     */
+    private static Applied.Layer rawLayer(String id, float intensity, int color, Map<Integer, Float> byIndex,
+                                          Map<String, Float> byName) {
+        float[] params = Applied.unsetParams();
+        Map<String, Float> named = new LinkedHashMap<>();
+        for (Map.Entry<Integer, Float> entry : byIndex.entrySet()) {
+            params[entry.getKey()] = entry.getValue();
+        }
+        for (Map.Entry<String, Float> entry : byName.entrySet()) {
+            putNamedOrIndexed(params, named, entry.getKey(), entry.getValue());
+        }
+        return new Applied.Layer(id, Values.clamp01(intensity), color, params, named);
+    }
+
+    private static void putNamedOrIndexed(float[] params, Map<String, Float> named, String name, float value) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        int index = parseIndexName(lower);
+        if (index >= 0 && index < params.length) {
+            params[index] = value;
+        } else {
+            named.put(lower, value);
+        }
+    }
+
+    private static void setParam(EffectDef def, float[] params, String name, float value) {
+        int index = -1;
+        EffectDef.ParamDef param = def.findParam(name);
+        if (param != null) {
+            index = param.index();
+        } else {
+            int parsed = parseIndexName(name);
+            if (parsed >= 0) {
+                index = parsed;
+                param = def.findParamByIndex(index);
+            }
+        }
+        if (index < 0 || index >= EffectDef.PARAM_COUNT) {
             return;
         }
-        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(f);
-        ConfigurationSection players = yaml.getConfigurationSection("players");
-        if (players == null) {
+        params[index] = param != null ? Math.max(param.min(), Math.min(param.max(), value)) : value;
+    }
+
+    /**
+     * Returns N for a name like {@code pN}, otherwise -1.
+     */
+    private static int parseIndexName(String name) {
+        if (name.length() == PARAM_NAME_LENGTH && name.charAt(0) == 'p' && Character.isDigit(name.charAt(1))) {
+            return name.charAt(1) - '0';
+        }
+        return -1;
+    }
+
+    private void flushAsync() {
+        if (!dirty) {
             return;
         }
-        long now = System.currentTimeMillis();
-        for (String uuidText : players.getKeys(false)) {
-            UUID uuid;
-            try {
-                uuid = UUID.fromString(uuidText);
-            } catch (IllegalArgumentException ex) {
-                continue;
-            }
-            ConfigurationSection sources = players.getConfigurationSection(uuidText);
-            if (sources == null) {
-                continue;
-            }
-            LinkedHashMap<String, Applied> map = new LinkedHashMap<>();
-            for (String entryKey : sources.getKeys(false)) {
-                ConfigurationSection s = sources.getConfigurationSection(entryKey);
-                if (s == null) {
-                    continue;
-                }
-                // Идентификатор ns:path может содержать '.', а Bukkit делит пути по '.', поэтому
-                // источник хранится в поле source, а не в ключе (старый формат: ключ = источник).
-                String source = s.getString("source", entryKey).toLowerCase(Locale.ROOT);
-                long end = s.getLong("end", -1L);
-                if (end >= 0 && end <= now) {
-                    continue;
-                }
-                List<Applied.Layer> layers = new ArrayList<>();
-                for (Map<?, ?> raw : s.getMapList("layers")) {
-                    Object id = raw.get("effect");
-                    if (id == null) {
-                        continue;
-                    }
-                    String effectId = id.toString().toLowerCase(Locale.ROOT);
-                    boolean custom = EffectLibrary.isCustomId(effectId);
-                    if (!custom && plugin.getLibrary().effect(effectId) == null) {
-                        continue;
-                    }
-                    float[] params = Applied.unsetParams();
-                    if (raw.get("params") instanceof List<?> list) {
-                        for (int i = 0; i < Math.min(list.size(), params.length); i++) {
-                            if (list.get(i) instanceof Number n) {
-                                params[i] = n.floatValue();
-                            }
-                        }
-                    }
-                    Map<String, Float> named = new LinkedHashMap<>();
-                    if (raw.get("named") instanceof Map<?, ?> nm) {
-                        for (Map.Entry<?, ?> ne : nm.entrySet()) {
-                            if (ne.getValue() instanceof Number n) {
-                                named.put(ne.getKey().toString().toLowerCase(Locale.ROOT), n.floatValue());
-                            }
-                        }
-                    }
-                    int color;
-                    if (raw.get("color") instanceof Number n) {
-                        color = n.intValue() < 0 ? Applied.COLOR_UNSET : n.intValue() & 0xFFFFFF;
-                    } else {
-                        color = custom ? Applied.COLOR_UNSET : 0xFFFFFF;
-                    }
-                    layers.add(new Applied.Layer(effectId,
-                            raw.get("intensity") instanceof Number n ? n.floatValue() : 1f,
-                            color, params, Map.copyOf(named)));
-                }
-                if (!layers.isEmpty()) {
-                    map.put(source, new Applied(source, List.copyOf(layers), (float) s.getDouble("intensity", 1.0),
-                            end, s.getInt("fade-in", 0), s.getInt("fade-out", 0)));
-                }
-            }
-            if (!map.isEmpty()) {
-                data.put(uuid, map);
-            }
-        }
+        dirty = false;
+        long current = ++sequence;
+        String content = store.serialize(snapshot());
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> store.write(current, content));
     }
 
-    public void saveIfDirty() {
-        if (dirty) {
-            save();
+    private void flushNow() {
+        if (!dirty) {
+            return;
         }
+        dirty = false;
+        long current = ++sequence;
+        store.write(current, store.serialize(snapshot()));
     }
 
-    public void save() {
-        YamlConfiguration yaml = new YamlConfiguration();
-        for (Map.Entry<UUID, LinkedHashMap<String, Applied>> e : data.entrySet()) {
-            int n = 0;
-            for (Applied a : e.getValue().values()) {
-                String base = "players." + e.getKey() + ".e" + (n++);
-                yaml.set(base + ".source", a.source());
-                yaml.set(base + ".intensity", a.intensity());
-                yaml.set(base + ".end", a.endMillis());
-                yaml.set(base + ".fade-in", a.fadeInMs());
-                yaml.set(base + ".fade-out", a.fadeOutMs());
-                List<Map<String, Object>> layers = new ArrayList<>();
-                for (Applied.Layer l : a.layers()) {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("effect", l.effectId());
-                    m.put("intensity", l.intensity());
-                    m.put("color", l.color());
-                    List<Double> ps = new ArrayList<>();
-                    for (float p : l.params()) {
-                        ps.add(Float.isNaN(p) ? null : (double) p); // null = «не задан»
-                    }
-                    m.put("params", ps);
-                    if (!l.named().isEmpty()) {
-                        Map<String, Double> named = new LinkedHashMap<>();
-                        l.named().forEach((k, v) -> named.put(k, (double) v));
-                        m.put("named", named);
-                    }
-                    layers.add(m);
-                }
-                yaml.set(base + ".layers", layers);
-            }
-        }
-        try {
-            yaml.save(file());
-            dirty = false;
-        } catch (IOException ex) {
-            plugin.getLogger().warning("Не удалось сохранить effects.yml: " + ex.getMessage());
-        }
+    private Map<UUID, List<Applied>> snapshot() {
+        Map<UUID, List<Applied>> copy = new HashMap<>();
+        data.forEach((uuid, grants) -> copy.put(uuid, List.copyOf(grants.values())));
+        return copy;
     }
 }

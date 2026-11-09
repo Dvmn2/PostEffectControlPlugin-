@@ -2,112 +2,85 @@ package net.dvmn2.posteffectcontrolplugin;
 
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import net.dvmn2.posteffectcontrolplugin.api.PostEffectApi;
-import net.dvmn2.posteffectcontrolplugin.commands.PostEffectCommand;
-import org.bukkit.Bukkit;
-import org.bukkit.entity.Player;
+import net.dvmn2.posteffectcontrolplugin.command.PostEffectCommand;
+import net.dvmn2.posteffectcontrolplugin.listener.ClientMessageListener;
+import net.dvmn2.posteffectcontrolplugin.listener.PostEffectListener;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
-import java.util.UUID;
+import java.util.function.Supplier;
 
+/**
+ * Entry point: wires the managers, listeners, command and API together.
+ */
 public final class PostEffectControlPlugin extends JavaPlugin {
 
-    public static final String ADMIN_PERMISSION = "posteffect.admin";
-    /** Игроки с этим правом не кикаются за отсутствие мода (если включён require-client-mod). */
-    public static final String BYPASS_PERMISSION = "posteffect.bypass";
-
-    private EffectLibrary library;
-    private EffectManager manager;
-    private NetworkManager network;
-    private ResourceBridge bridge;
+    private volatile PostEffectSettings settings;
+    private volatile EffectRegistry registry;
+    private EffectManager effectManager;
+    private ResourceControlBridge bridge;
+    private SyncManager syncManager;
 
     @Override
     public void onEnable() {
-        if (!getDataFolder().exists()) {
-            getDataFolder().mkdirs();
-        }
         saveDefaultConfig();
-        Lang.setLanguage(getConfig().getString("settings.language", "auto"));
+        reloadSettings();
+        Supplier<PostEffectSettings> settingsSupplier = () -> settings;
+        Supplier<EffectRegistry> registrySupplier = () -> registry;
 
-        library = new EffectLibrary(this);
-        List<String> warnings = library.load();
-        warnings.forEach(w -> getLogger().warning(w));
+        effectManager = new EffectManager(this, settingsSupplier, registrySupplier);
+        effectManager.load();
+        bridge = new ResourceControlBridge(this, settingsSupplier, effectManager);
+        syncManager = new SyncManager(this, settingsSupplier, registrySupplier, effectManager, bridge);
 
-        manager = new EffectManager(this);
-        manager.load();
+        getServer().getMessenger().registerOutgoingPluginChannel(this, SyncManager.SYNC_CHANNEL);
+        ClientMessageListener messageListener = new ClientMessageListener(this, syncManager);
+        getServer().getMessenger().registerIncomingPluginChannel(this, SyncManager.STATUS_CHANNEL, messageListener);
+        getServer().getMessenger().registerIncomingPluginChannel(this, SyncManager.CAPS_CHANNEL, messageListener);
+        getServer().getPluginManager().registerEvents(new PostEffectListener(syncManager), this);
 
-        bridge = new ResourceBridge(this);
-        bridge.reload().forEach(w -> getLogger().warning(w));
-
-        network = new NetworkManager(this);
-        getServer().getPluginManager().registerEvents(network, this);
-        getServer().getMessenger().registerOutgoingPluginChannel(this, NetworkManager.SYNC_CHANNEL);
-        getServer().getMessenger().registerIncomingPluginChannel(this, NetworkManager.STATUS_CHANNEL, network);
-        getServer().getMessenger().registerIncomingPluginChannel(this, NetworkManager.CAPS_CHANNEL, network);
-
-        getServer().getServicesManager().register(PostEffectApi.class, new PostEffectApiImpl(this), this, ServicePriority.Normal);
-
+        PostEffectCommand command = new PostEffectCommand(this, settingsSupplier, registrySupplier, effectManager,
+                syncManager, bridge);
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
-                event.registrar().register(
-                        new PostEffectCommand(this).build().build(),
-                        "Управление постэффектами отдельных игроков (клиентский мод PostEffectControl)",
-                        List.of("postfx")
-                ));
+                event.registrar().register(command.build(), "Manage post-processing effects of players",
+                        List.of("posteffect", "postfx")));
 
-        // Истечение эффектов: дважды в секунду. Клиент гасит эффект сам по своему таймеру,
-        // это нужно, чтобы убрать запись и отправить актуальный набор.
-        Bukkit.getScheduler().runTaskTimer(this, () -> {
-            Set<UUID> changed = manager.expire(System.currentTimeMillis());
-            for (UUID uuid : changed) {
-                Player player = Bukkit.getPlayer(uuid);
-                if (player != null) {
-                    network.sync(player, false);
-                }
-            }
-        }, 10L, 10L);
-        Bukkit.getScheduler().runTaskTimer(this, () -> manager.saveIfDirty(), 600L, 600L);
-        // Интеграция с ResourceControlPlugin: выдача/продление/снятие паков под активные эффекты.
-        Bukkit.getScheduler().runTaskTimer(this, () -> bridge.tick(), 100L, 100L);
+        getServer().getServicesManager().register(PostEffectApi.class,
+                new PostEffectApiImpl(effectManager, syncManager), this, ServicePriority.Normal);
 
-        getLogger().info("PostEffectControlPlugin включён. Встроенных эффектов: " + library.builtinCount()
-                + ", привязок к ресурспакам: " + bridge.bindingCount() + ", пресетов: " + library.presetIds().size()
-                + ". Команда: /posteffect give|remove|clear|get|list|info|reload");
-    }
+        effectManager.start();
+        syncManager.start();
 
-    /** /posteffect reload. @return предупреждения. */
-    public List<String> reloadAll() {
-        reloadConfig();
-        Lang.setLanguage(getConfig().getString("settings.language", "auto"));
-        List<String> warnings = new ArrayList<>(library.load());
-        warnings.addAll(bridge.reload());
-        manager.load();
-        network.syncAll(true);
-        return warnings;
+        getLogger().info("Enabled. Built-in effects: " + registry.getBuiltinCount()
+                + ", presets: " + registry.getPresetCount()
+                + ", resource pack bindings: " + settings.resourcePacks().size() + ".");
     }
 
     @Override
     public void onDisable() {
-        if (manager != null) {
-            manager.save();
+        if (syncManager != null) {
+            syncManager.shutdown();
+        }
+        if (effectManager != null) {
+            effectManager.shutdown();
         }
     }
 
-    public EffectLibrary getLibrary() {
-        return library;
+    /**
+     * Re-reads config.yml and effects.yml and resends the layers to everyone.
+     */
+    public void reloadAll() {
+        reloadConfig();
+        reloadSettings();
+        effectManager.reload();
+        bridge.onSettingsReloaded();
+        syncManager.syncAll(true);
     }
 
-    public EffectManager getManager() {
-        return manager;
-    }
-
-    public ResourceBridge getBridge() {
-        return bridge;
-    }
-
-    public NetworkManager getNetwork() {
-        return network;
+    private void reloadSettings() {
+        settings = PostEffectSettings.parse(getConfig(), getLogger());
+        registry = EffectRegistry.parse(getConfig(), getLogger());
+        Lang.setLanguage(settings.language());
     }
 }

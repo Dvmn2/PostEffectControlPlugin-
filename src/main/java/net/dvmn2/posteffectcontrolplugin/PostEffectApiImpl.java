@@ -1,45 +1,53 @@
 package net.dvmn2.posteffectcontrolplugin;
 
+import net.dvmn2.posteffectcontrolplugin.api.ApplyOptions;
 import net.dvmn2.posteffectcontrolplugin.api.PostEffectApi;
+import net.dvmn2.posteffectcontrolplugin.model.ApplyResult;
+import net.dvmn2.posteffectcontrolplugin.util.Durations;
 import org.bukkit.entity.Player;
 
-final class PostEffectApiImpl implements PostEffectApi {
+/**
+ * Implementation of {@link PostEffectApi}.
+ */
+public final class PostEffectApiImpl implements PostEffectApi {
 
-    private final PostEffectControlPlugin plugin;
+    private final EffectManager effects;
+    private final SyncManager sync;
 
-    PostEffectApiImpl(PostEffectControlPlugin plugin) {
-        this.plugin = plugin;
+    public PostEffectApiImpl(EffectManager effects, SyncManager sync) {
+        this.effects = effects;
+        this.sync = sync;
     }
 
     @Override
     public boolean apply(Player player, String name, long durationMillis, ApplyOptions options) {
-        EffectManager.ApplyResult result = plugin.getManager().apply(player.getUniqueId(), name,
-                durationMillis < 0 ? -1L : durationMillis, options == null ? ApplyOptions.defaults() : options);
-        if (result == EffectManager.ApplyResult.OK) {
-            plugin.getNetwork().sync(player, false);
-            return true;
+        long normalized = durationMillis < 0 ? Durations.INFINITE : Math.min(durationMillis, MAX_DURATION_MILLIS);
+        ApplyResult result = effects.apply(player.getUniqueId(), name, normalized, options);
+        if (result != ApplyResult.OK) {
+            return false;
         }
-        return false;
+        sync.sync(player, false);
+        return true;
     }
 
     @Override
     public boolean remove(Player player, String name) {
-        boolean removed = plugin.getManager().remove(player.getUniqueId(), name);
-        if (removed) {
-            plugin.getNetwork().sync(player, false);
+        if (!effects.remove(player.getUniqueId(), name)) {
+            return false;
         }
-        return removed;
+        sync.sync(player, false);
+        return true;
     }
 
     @Override
     public void clear(Player player) {
-        if (plugin.getManager().clear(player.getUniqueId())) {
-            plugin.getNetwork().sync(player, false);
+        if (effects.clear(player.getUniqueId())) {
+            sync.sync(player, false);
         }
     }
 
     @Override
     public boolean hasMod(Player player) {
-        return NetworkManager.hasMod(player);
+        return SyncManager.hasMod(player);
     }
 }

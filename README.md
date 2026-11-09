@@ -1,128 +1,105 @@
-# PostEffectControl
+# PostEffectControlPlugin
 
-Связка **PostEffectControlPlugin** (Paper 1.21.11) + **PostEffectControl** (Fabric 1.21.11, клиент):
-администратор выдаёт отдельным игрокам постэффекты (заморозка, блюр, глитч, ...) и эффекты из ресурспаков.
+Paper plugin that applies post-processing effects (freeze, blur, glitch, effects from resource packs) to individual players through the client mod. Companion client mod: `PostEffectControl`.
 
-Шейдеры по сети **не передаются**. Эффект из ресурспака берётся из ресурсов клиента: пак установлен игроком
-вручную или доставлен через **ResourceControl**. Проекты независимы; единственная связь — необязательная
-интеграция (см. ниже).
+## Requirements
+- Minecraft 1.21.11, Paper, Java 21
+- Companion mod `PostEffectControl` >= 2.0.0 (protocol 4). The plugin works without it, but effects are drawn only on clients that have the mod.
+- Optional: `ResourceControlPlugin` >= 2.0.0, to deliver resource packs with effects automatically (softdepend)
 
-## Установка
-1. Плагин: `./gradlew build` в `PostEffectControlPlugin/` -> jar в `plugins/`.
-2. Мод: `./gradlew build` в `PostEffectControl/` -> jar в `mods/` клиента (нужен Fabric API).
-3. Игрок без мода просто не видит эффекты (кик включается `settings.require-client-mod: true`, исключение — право `posteffect.bypass`).
-
-## Команды (право `posteffect.admin`, алиас `/postfx`)
+## Build and run
+```bash
+./gradlew build      # build/libs/PostEffectControlPlugin-<version>.jar
+./gradlew runServer  # Paper 1.21.11 test server (run-paper)
 ```
-/posteffect give <игроки> <эффект|пресет> [длительность] [опции]
-/posteffect remove <игроки> <эффект|пресет>
-/posteffect clear <игроки>
-/posteffect get <игрок>        — активные эффекты + статус клиента (применилось ли, Iris, ошибки)
-/posteffect list | info <эффект> | reload
-```
-Длительность: `30`, `30s`, `5m`, `1h30m`, `inf`. Опции: `intensity=0.8 color=#66ccff fadein=1s fadeout=2s p0..p7=число`
-или имя параметра (`blur=0.8`, `strength=0.5`; смотри `/posteffect info <эффект>`).
 
-Эффект задаётся ресурсным идентификатором: без namespace (`freeze`) — встроенный эффект или пресет,
-с namespace (`example:tint`) — эффект из ресурспака клиента.
+## Architecture
+Package `net.dvmn2.posteffectcontrolplugin`:
 
-```
-/posteffect give Steve freeze 30s
-/posteffect give @a vignette inf color=#ff0000 radius=0.2
-/posteffect give Steve example:tint 1m strength=0.8 color=#ff8800
-```
-Встроенные: freeze, blur, grayscale, sepia, invert, pixelate, vignette, wobble, chromatic, glitch (мигающий), crt, heartbeat.
-
-## Эффекты из ресурспаков
-Эффект `ns:path` — это два файла в ресурспаке (готовый пример: `examples/example_tint_pack/`):
-
-| Файл | Назначение |
+| Class | Responsibility |
 |---|---|
-| `assets/<ns>/post_effect/<path>.json` | обычный ванильный post_effect; шейдеры лежат в `assets/<ns>/shaders/...` |
-| `assets/<ns>/posteffectcontrol/<path>.json` | описание для мода: название, флаги, значения по умолчанию, имена параметров |
+| `PostEffectControlPlugin` | composition root: wiring, enable/disable order, `reloadAll()` |
+| `PostEffectSettings` | immutable record built from `config.yml` (the `settings` section and `resource-packs`) |
+| `EffectRegistry` | immutable index of built-in effects, presets and layer priorities, built from `config.yml` |
+| `Lang` | RU/EN texts (MiniMessage); all dynamic values go through placeholders; completeness is verified at class load |
+| `Permissions` | permission node constants |
+| `EffectManager` | grants of every player (online or not), expiry, persistence (`effects.yml`, dirty flag, periodic async flush) |
+| `SyncManager` | builds each player's layer set, sends it to the mod, keeps the client's status and effect list, mod check, expiry and bridge tasks |
+| `ResourceControlBridge` | optional integration: gives packs through the ResourceControlPlugin API (called by reflection) |
+| `PostEffectApiImpl` | implementation of the public API |
+| `api.PostEffectApi`, `api.ApplyOptions` | public service interface and the immutable options record |
+| `command.PostEffectCommand` | `/posteffectcontrol` Brigadier tree |
+| `listener.PostEffectListener` | join, quit and channel registration events |
+| `listener.ClientMessageListener` | receives status and effect-list messages from the mod (untrusted input) |
+| `model.Applied`, `EffectDef`, `ApplyResult`, `ClientState`, `ClientStatus` | immutable data types |
+| `storage.EffectStore`, `AtomicWriter` | YAML reading/serialization and atomic, sequence-guarded file writes |
+| `util.Wire`, `Durations`, `Format`, `Values` | wire encoding shared with the mod; duration parsing; number formatting; clamping and color parsing |
 
-Файл описания (все поля необязательны):
-```json
-{
-  "display_name": "Example tint",
-  "flashing": false,
-  "over_hud": false,
-  "default_intensity": 1.0,
-  "default_color": "#ff8800",
-  "params": {
-    "strength": { "index": 0, "default": 0.6, "min": 0.0, "max": 1.0 }
-  }
+Threading:
+- Managers and all Bukkit API calls: main thread only.
+- Disk writes run asynchronously from a snapshot made on the main thread; `onDisable` writes synchronously.
+- Plugin messages from clients are parsed in the receiving callback and handed to the main thread with `runTask`.
+
+Lifecycle:
+1. `onEnable`: `saveDefaultConfig`, settings, registry and language, `EffectManager` (load), `ResourceControlBridge`, `SyncManager`, plugin channels and listeners, command, API service, then periodic tasks (`start()` of `EffectManager` and `SyncManager`).
+2. `onDisable`: `SyncManager.shutdown()`, then `EffectManager.shutdown()`, which flushes unsaved changes synchronously.
+3. `reloadAll()`: re-read `config.yml`, rebuild settings and registry, flush and re-read `effects.yml`, resend every layer set.
+
+## Public API
+Obtain the service from the services manager; all methods must be called from the main thread.
+
+```java
+PostEffectApi api = Bukkit.getServicesManager().load(PostEffectApi.class);
+if (api != null) {
+    ApplyOptions options = ApplyOptions.defaults().withIntensity(0.8f).withColor(0x66CCFF);
+    api.apply(player, "freeze", 30_000L, options); // milliseconds
 }
 ```
-* `flashing` — эффект мигает; такие эффекты скрываются при `/pec noflash true`. Флаг берётся из пака игрока,
-  сервер его подменить не может.
-* `over_hud` — рисовать поверх HUD.
-* `params` — до 8 именованных параметров; `index` — номер `pN` в шейдере.
 
-**Контракт шейдера.** Чтобы мод передавал значения, в проходе post_effect JSON объявляется uniform-блок `EffectParams`
-из четырёх `vec4` (так же, как у встроенных эффектов, см. `assets/posteffectcontrol/post_effect/fx/*.json` в моде):
-```
-layout(std140) uniform EffectParams {
-    vec4 Control;   // x = итоговая интенсивность 0..1 (с учётом fade), y = время (с), w = seed
-    vec4 Color;     // rgb = цвет
-    vec4 Params;    // p0..p3
-    vec4 Params2;   // p4..p7
-};
-```
-Вершинный шейдер можно взять мода: `posteffectcontrol:post/quad`, последний проход-копию — `posteffectcontrol:post/blit`.
-Проход без блока `EffectParams` тоже допустим — он просто не получит параметры.
+| Method | Description |
+|---|---|
+| `boolean apply(Player, String name, long durationMillis, ApplyOptions)` | grants an effect, a preset or a pack effect (`namespace:path`); the same name again replaces the earlier grant; false if the name is unknown or the layer limit would be exceeded |
+| `boolean apply(Player, String name, long durationMillis)` | same with default options |
+| `boolean remove(Player, String name)` | removes a grant; false if the player had none |
+| `void clear(Player)` | removes every grant |
+| `boolean hasMod(Player)` | whether the client has the companion mod |
 
-Мод находит эффекты по папке `posteffectcontrol/` во всех ресурспаках (namespace `minecraft` зарезервирован за
-короткими именами встроенных эффектов) и после каждой перезагрузки ресурсов отправляет серверу список доступных эффектов
-(`pe_caps`). Поэтому `/posteffect give` сразу сообщает, что у игрока нет нужного эффекта, а имена параметров проверяются
-по описанию из пака игрока. Если эффект появится у клиента позже (пак ещё скачивается) — он включится сам.
+Constants: `DURATION_INFINITE` (-1) and `MAX_DURATION_MILLIS` (31 days; longer values are clamped). `ApplyOptions` is an immutable record (`intensity`, `color`, `fadeInMs`, `fadeOutMs`, parameters by index and by name); build it with `defaults()` and the `withX(...)` methods. Values are clamped on construction. Plugins that use the API should declare `depend: [PostEffectControlPlugin]` in their `plugin.yml`.
 
-Перед первым показом мод проверяет компиляцию шейдеров: ошибка в чужом шейдере не сбрасывает ресурспаки игрока,
-а попадает в статус (`/posteffect get`). Пак, содержащий шейдеры, в ResourceControl нужно разрешить
-(`settings.allow-shaders: true` в ResourceControlPlugin).
+Events: None.
 
-## Интеграция с ResourceControl (необязательно)
-Если на сервере стоит ResourceControlPlugin с `ResourceControlApi`, в `config.yml` можно привязать эффекты к пакам:
-```yaml
-resource-packs:
-  - id: example            # namespace или полный id эффекта (точный id приоритетнее)
-    pack: example-shaders  # имя пака в /resourcecontrol pack list
-```
-Если у игрока нет такого эффекта, пак выдаётся ему временно и снимается, когда эффект закончился или снят.
-Если пак уже установлен у игрока (вручную или через ResourceControl) — ничего не выдаётся. Без ResourceControlPlugin
-всё остальное работает как обычно (вызовы идут через рефлексию, общих зависимостей при компиляции нет).
+## Protocol
+| Channel | Direction | Protocol | Format |
+|---|---|---|---|
+| `dvmn2:pe_sync` | S2C | 4 | `SyncPayload` Javadoc (mod); encoded by `SyncManager#encode` |
+| `dvmn2:pe_status` | C2S | 4 | `StatusPayload` Javadoc (mod); decoded by `ClientMessageListener` |
+| `dvmn2:pe_caps` | C2S | 4 | `CapsPayload` Javadoc (mod); decoded by `ClientMessageListener` |
 
-## Пресеты
-`presets:` в `config.yml` — набор слоёв встроенных эффектов и эффектов из ресурспаков (`effect: "example:tint"`).
-Параметры слоя — по имени из описания эффекта или `p0..p7`.
+Compatibility rules:
+- The first field of every message is a VarInt protocol version. `SyncManager.PROTOCOL` and the mod's `PostEffectControlProtocol.PROTOCOL` must be equal and are increased on every format change.
+- A message with a different protocol is ignored silently on both sides. Plugin 2.x works only with mod 2.x.
+- The mod is detected by the client registering `dvmn2:pe_sync`. Nothing is ever sent to a player without the mod.
+- Shaders are never sent over the network. Built-in effects live inside the mod; a pack effect must already be in the player's resources.
 
-## Приоритеты слоёв
-Порядок наложения не зависит от очерёдности выдачи. В `config.yml` плагина:
-```yaml
-priorities:
-  vignette: 100            # всегда поверх остальных
-  "pectest:wave": 50
-  blur: -10                # всегда под остальными
-```
-Слои рисуются по возрастанию числа: больший приоритет обрабатывает уже готовую картинку нижних слоёв (блюр выше виньетки
-размоет и её). Не указанные эффекты = 0; при равном приоритете выше тот, что выдан позже. Допустимо целое -1000..1000.
-У слоёв пресета своего приоритета нет — берётся приоритет их эффектов. Слои `over_hud` сравниваются только между собой.
-Текущий приоритет эффекта виден в `/posteffect info <эффект>`; изменения применяются по `/posteffect reload`.
+## Data and files
+Folder `plugins/PostEffectControlPlugin/`:
 
-## Защита игрока (клиентские команды)
-`/pec off|on|status`, `/pec max <0..1>`, `/pec noflash <true|false>`, `/pec packeffects <true|false>`
-(разрешить серверу использовать эффекты из ваших ресурспаков). Сервер эти настройки обойти не может.
+| File | Format | Version | Content |
+|---|---|---|---|
+| `config.yml` | YAML | none | settings, resource pack bindings, priorities, presets |
+| `effects.yml` | YAML | `version: 1` | `players.<uuid>`: list of grants (`source`, `intensity`, `end`, `fade-in`, `fade-out`, `layers`) |
 
-## Java API
-`Bukkit.getServicesManager().load(PostEffectApi.class)` -> `apply/remove/clear/hasMod`. Имя эффекта — как в команде
-(`freeze` или `ns:path`).
+A grant's `end` is a wall-clock time in epoch milliseconds (-1 = never) because grants survive restarts. Unset layer values are stored as `.nan` (parameters) and `-1` (color); the effect id is always a value, never a key, because it may contain dots. Expired grants and layers of unknown effects are dropped on load. There is no migration from 1.x: files written by 1.x are not read.
 
-## Протокол (protocol = 3)
-S2C `dvmn2:pe_sync` (полный набор слоёв), C2S `dvmn2:pe_status`, C2S `dvmn2:pe_caps` (эффекты из ресурспаков).
-Форматы — в javadoc `SyncPayload`, `StatusPayload`, `CapsPayload` и `NetworkManager`.
-Версия 1 (передача шейдеров по сети, каналы `pe_shader`/`pe_request`) удалена; мод и плагин нужно обновлять вместе (версии с разным `protocol` не совместимы).
+## Conventions and constraints
+- Unsaved changes are flushed every 30 seconds; each write has a sequence number so a late asynchronous write cannot overwrite a newer one. Files are written to a temp file and moved atomically.
+- Layers are sent sorted by priority (a higher value is drawn later, on top). The sort is stable, so with equal priority the later grant is on top. Granting again moves the grant to the end.
+- For a pack effect the server does not know the defaults: unset values stay NaN and `-1`, and parameters given by name are turned into indexes at send time using the description the client reported. A pack effect is sent only after the client reported that it has it.
+- Everything received from a client is untrusted: protocol and state are validated, strings are length-limited and stripped of control characters, descriptions are re-validated (finite numbers, unique parameter names and indexes) and shown only through unparsed placeholders.
+- The mod's flashing and over-HUD flags come from the player's resource pack and are not sent by the server.
+- `ResourceControlBridge` calls `ResourceControlApi#grantTemporary(Player, String, long)` by reflection (milliseconds, ResourceControlPlugin 2.x), so neither plugin needs the other at compile time. A pack is granted for one hour and renewed 10 minutes before the end while the effect is needed.
+- `settings.require-client-mod` is off by default; kicking for a missing mod is opt-in. Players with `posteffectcontrol.bypass` are never kicked.
+- The command root is `/posteffectcontrol`; `/posteffect` and `/postfx` are aliases. The client mod's own `/posteffectcontrol` and `/pec` commands do not overlap with the server subcommands.
 
-## Ограничения
-* Эффекты рисуются до HUD; с `over_hud: true` — поверх всего.
-* При активном шейдерпаке Iris постэффекты могут не работать — клиент сообщает об Iris в `/posteffect get`.
-* Эффект из ресурспака, которого нет у клиента, не показывается; время эффекта при этом идёт на сервере.
+## License
+All rights reserved.
