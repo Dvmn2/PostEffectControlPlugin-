@@ -8,7 +8,6 @@ import net.dvmn2.posteffectcontrolplugin.listener.PostEffectListener;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -43,8 +42,7 @@ public final class PostEffectControlPlugin extends JavaPlugin {
         PostEffectCommand command = new PostEffectCommand(this, settingsSupplier, registrySupplier, effectManager,
                 syncManager, bridge);
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
-                event.registrar().register(command.build(), "Manage post-processing effects of players",
-                        List.of("posteffect", "postfx")));
+                event.registrar().register(command.build(), "Manage post-processing effects of players"));
 
         getServer().getServicesManager().register(PostEffectApi.class,
                 new PostEffectApiImpl(effectManager, syncManager), this, ServicePriority.Normal);

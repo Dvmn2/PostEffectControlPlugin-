@@ -17,7 +17,7 @@ permissions:
     description: Inspect effects and players (get, list, info)
     default: op
   posteffectcontrol.reload:
-    description: Use /posteffectcontrol reload
+    description: Use /posteffect reload
     default: op
   posteffectcontrol.bypass:
     description: Not kicked for missing the PostEffectControl client mod

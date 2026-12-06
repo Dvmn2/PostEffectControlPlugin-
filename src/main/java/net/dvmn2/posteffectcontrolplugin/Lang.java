@@ -73,8 +73,8 @@ public final class Lang {
                 "<red>Не удалось найти игрока.",
                 "<red>Player not found.");
         put(Key.EFFECT_NOT_FOUND,
-                "<red>Эффект или пресет '<effect>' не найден. Список: /posteffectcontrol list",
-                "<red>Effect or preset '<effect>' was not found. List: /posteffectcontrol list");
+                "<red>Эффект или пресет '<effect>' не найден. Список: /posteffect list",
+                "<red>Effect or preset '<effect>' was not found. List: /posteffect list");
         put(Key.EFFECT_UNAVAILABLE,
                 "<red>У игрока <player> нет эффекта '<effect>' в ресурспаках "
                         + "(и пак для него не настроен в resource-packs).",

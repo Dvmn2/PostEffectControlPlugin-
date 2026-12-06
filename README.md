@@ -28,7 +28,7 @@ Package `net.dvmn2.posteffectcontrolplugin`:
 | `ResourceControlBridge` | optional integration: gives packs through the ResourceControlPlugin API (called by reflection) |
 | `PostEffectApiImpl` | implementation of the public API |
 | `api.PostEffectApi`, `api.ApplyOptions` | public service interface and the immutable options record |
-| `command.PostEffectCommand` | `/posteffectcontrol` Brigadier tree |
+| `command.PostEffectCommand` | `/posteffect` Brigadier tree |
 | `listener.PostEffectListener` | join, quit and channel registration events |
 | `listener.ClientMessageListener` | receives status and effect-list messages from the mod (untrusted input) |
 | `model.Applied`, `EffectDef`, `ApplyResult`, `ClientState`, `ClientStatus` | immutable data types |
@@ -99,7 +99,7 @@ A grant's `end` is a wall-clock time in epoch milliseconds (-1 = never) because 
 - The mod's flashing and over-HUD flags come from the player's resource pack and are not sent by the server.
 - `ResourceControlBridge` calls `ResourceControlApi#grantTemporary(Player, String, long)` by reflection (milliseconds, ResourceControlPlugin 2.x), so neither plugin needs the other at compile time. A pack is granted for one hour and renewed 10 minutes before the end while the effect is needed.
 - `settings.require-client-mod` is off by default; kicking for a missing mod is opt-in. Players with `posteffectcontrol.bypass` are never kicked.
-- The command root is `/posteffectcontrol`; `/posteffect` and `/postfx` are aliases. The client mod's own `/posteffectcontrol` and `/pec` commands do not overlap with the server subcommands.
+- The command root is `/posteffect` and has no aliases. The client mod uses a different root, `/pe`, so the two command trees never overlap.
 
 ## License
 All rights reserved.

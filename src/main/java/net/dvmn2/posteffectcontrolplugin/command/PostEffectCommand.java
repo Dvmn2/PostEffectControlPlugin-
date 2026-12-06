@@ -48,16 +48,16 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
- * The /posteffectcontrol command (aliases /posteffect and /postfx).
+ * The /posteffect command.
  *
  * <pre>
- * /posteffectcontrol give &lt;players&gt; &lt;effect|preset&gt; [duration] [options]
- * /posteffectcontrol remove &lt;players&gt; &lt;effect|preset&gt;
- * /posteffectcontrol clear &lt;players&gt;
- * /posteffectcontrol get &lt;player&gt;
- * /posteffectcontrol list
- * /posteffectcontrol info &lt;effect&gt;
- * /posteffectcontrol reload
+ * /posteffect give &lt;players&gt; &lt;effect|preset&gt; [duration] [options]
+ * /posteffect remove &lt;players&gt; &lt;effect|preset&gt;
+ * /posteffect clear &lt;players&gt;
+ * /posteffect get &lt;player&gt;
+ * /posteffect list
+ * /posteffect info &lt;effect&gt;
+ * /posteffect reload
  * </pre>
  * An effect is the short name of a built-in effect or preset ({@code freeze}) or an effect from the
  * client's resource packs as {@code namespace:path}. Options: {@code intensity=0.8 color=#66ccff fadein=1s
@@ -100,7 +100,7 @@ public final class PostEffectCommand {
      * Builds the command tree for registration.
      */
     public LiteralCommandNode<CommandSourceStack> build() {
-        return Commands.literal("posteffectcontrol")
+        return Commands.literal("posteffect")
                 .requires(this::hasAnyPermission)
                 .then(Commands.literal("give")
                         .requires(has(Permissions.GIVE))

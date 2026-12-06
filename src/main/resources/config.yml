@@ -17,7 +17,7 @@ settings:
   # Only used when require-client-mod is true.
   mod-check-timeout-seconds: 10
 
-  # Duration used by /posteffectcontrol give when none is given, in seconds (0..2678400). 0 = infinite.
+  # Duration used by /posteffect give when none is given, in seconds (0..2678400). 0 = infinite.
   # Default: 30.
   default-duration-seconds: 30
 
@@ -61,7 +61,7 @@ priorities: {}
 #  blur: -10
 
 # Presets: several layers of built-in and resource pack effects under one name.
-# /posteffectcontrol give <player> nightmare 30s
+# /posteffect give <player> nightmare 30s
 # Layer keys: effect, intensity (0..1), color ("#rrggbb"), params (name: value).
 presets:
   nightmare:

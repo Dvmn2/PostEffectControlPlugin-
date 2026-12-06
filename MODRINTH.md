@@ -22,20 +22,20 @@ Paper plugin that applies screen effects (freeze, blur, glitch, vignette and mor
 ## Installation
 1. Put `PostEffectControlPlugin-<version>.jar` into the `plugins` folder.
 2. Start the server; `plugins/PostEffectControlPlugin/config.yml` is created.
-3. Give an effect: `/posteffectcontrol give <player> freeze 30s`.
+3. Give an effect: `/posteffect give <player> freeze 30s`.
 
 ## Commands
-The root command is `/posteffectcontrol` (aliases `/posteffect` and `/postfx`). `<players>` is a player name or selector, `<effect>` is a built-in effect, a preset, or a resource pack effect as `namespace:path`.
+The root command is `/posteffect`. `<players>` is a player name or selector, `<effect>` is a built-in effect, a preset, or a resource pack effect as `namespace:path`.
 
 | Command | Permission | Description |
 |---|---|---|
-| `/posteffectcontrol give <players> <effect> [duration] [options]` | `posteffectcontrol.give` | Give an effect or preset; giving the same one again replaces it |
-| `/posteffectcontrol remove <players> <effect>` | `posteffectcontrol.give` | Remove an effect |
-| `/posteffectcontrol clear <players>` | `posteffectcontrol.give` | Remove all effects |
-| `/posteffectcontrol get <player>` | `posteffectcontrol.view` | Show a player's effects and the state reported by their client |
-| `/posteffectcontrol list` | `posteffectcontrol.view` | List built-in effects, presets and effects reported by online clients |
-| `/posteffectcontrol info <effect>` | `posteffectcontrol.view` | Show parameters, flags and priority of an effect |
-| `/posteffectcontrol reload` | `posteffectcontrol.reload` | Reload `config.yml` and `effects.yml` |
+| `/posteffect give <players> <effect> [duration] [options]` | `posteffectcontrol.give` | Give an effect or preset; giving the same one again replaces it |
+| `/posteffect remove <players> <effect>` | `posteffectcontrol.give` | Remove an effect |
+| `/posteffect clear <players>` | `posteffectcontrol.give` | Remove all effects |
+| `/posteffect get <player>` | `posteffectcontrol.view` | Show a player's effects and the state reported by their client |
+| `/posteffect list` | `posteffectcontrol.view` | List built-in effects, presets and effects reported by online clients |
+| `/posteffect info <effect>` | `posteffectcontrol.view` | Show parameters, flags and priority of an effect |
+| `/posteffect reload` | `posteffectcontrol.reload` | Reload `config.yml` and `effects.yml` |
 
 Duration examples: `30`, `30s`, `5m`, `1h30m`, `500ms`, `inf`. Without a duration `settings.default-duration-seconds` is used.
 
@@ -56,7 +56,7 @@ Options for `give`, separated by spaces:
 |---|---|---|
 | `posteffectcontrol.give` | op | Give and remove effects |
 | `posteffectcontrol.view` | op | Inspect effects and players |
-| `posteffectcontrol.reload` | op | Use `/posteffectcontrol reload` |
+| `posteffectcontrol.reload` | op | Use `/posteffect reload` |
 | `posteffectcontrol.admin` | op | All of the above |
 | `posteffectcontrol.bypass` | nobody | Never kicked for missing the client mod |
 
@@ -137,11 +137,11 @@ Without the mod nothing is drawn, but the plugin still stores the effects and ap
 ## Troubleshooting
 | Problem | Solution |
 |---|---|
-| A player sees nothing | `/posteffectcontrol get <player>`: if the mod is not detected, the player must install it; if the state shows an error, the text says why. The player may also have switched effects off |
+| A player sees nothing | `/posteffect get <player>`: if the mod is not detected, the player must install it; if the state shows an error, the text says why. The player may also have switched effects off |
 | A resource pack effect is not applied | The player must have the pack and must allow pack effects in the mod. Bind a pack in `resource-packs` to have it delivered through ResourceControlPlugin |
 | `give` says the effect is not available for the player | The client did not report that effect; check the pack and that pack effects are allowed |
 | An effect is too weak or hidden | The player may have set a lower maximum strength or hidden flashing effects such as `glitch` |
-| Nothing changes after editing a file by hand | Run `/posteffectcontrol reload` |
+| Nothing changes after editing a file by hand | Run `/posteffect reload` |
 | Players are not kicked without the mod | `settings.require-client-mod` is `false` by default; set it to `true` |
 | Mod and plugin do not work together | Plugin 2.x needs mod 2.x; install matching versions |
 
@@ -163,10 +163,10 @@ Paper-плагин, который на заданное время наклад
 - Сообщения на русском и английском, API для других плагинов
 
 ### Требования и установка
-Paper 1.21.11, Java 21. Чтобы видеть эффекты, игрокам нужен клиентский мод `PostEffectControl`. Положите `PostEffectControlPlugin-<версия>.jar` в `plugins`, запустите сервер и выдайте эффект: `/posteffectcontrol give <игрок> freeze 30s`.
+Paper 1.21.11, Java 21. Чтобы видеть эффекты, игрокам нужен клиентский мод `PostEffectControl`. Положите `PostEffectControlPlugin-<версия>.jar` в `plugins`, запустите сервер и выдайте эффект: `/posteffect give <игрок> freeze 30s`.
 
 ### Команды и права
-Корневая команда `/posteffectcontrol` (алиасы `/posteffect`, `/postfx`). Названия команд, прав и ключей конфига не переводятся.
+Корневая команда `/posteffect`. Названия команд, прав и ключей конфига не переводятся.
 - `posteffectcontrol.give`: `give`, `remove`, `clear`;
 - `posteffectcontrol.view`: `get`, `list`, `info`;
 - `posteffectcontrol.reload`: `reload`;
@@ -185,7 +185,7 @@ Paper 1.21.11, Java 21. Чтобы видеть эффекты, игрокам �
 Клиентский мод `PostEffectControl` рисует эффекты. Встроенные эффекты уже в моде; эффекты из ресурспаков должны быть в ресурсах игрока (установлены вручную или доставлены через ResourceControlPlugin). Игрок в любой момент может выключить эффекты, ограничить их силу и скрыть мигающие, сервер этого обойти не может. По умолчанию мод не сообщает серверу эффекты из ресурспаков игрока: игрок должен разрешить это сам. Нужен мод версии 2.0.0 или новее.
 
 ### Решение проблем
-- Игрок ничего не видит: `/posteffectcontrol get <игрок>`. Мод может быть не установлен или выключен игроком, текст ошибки в статусе подскажет причину.
+- Игрок ничего не видит: `/posteffect get <игрок>`. Мод может быть не установлен или выключен игроком, текст ошибки в статусе подскажет причину.
 - Эффект из ресурспака не применяется: у игрока должен быть пак, и он должен разрешить эффекты из паков в моде. Привяжите пак в `resource-packs`, чтобы он выдавался через ResourceControlPlugin.
-- Правки файлов вручную применяются командой `/posteffectcontrol reload`.
+- Правки файлов вручную применяются командой `/posteffect reload`.
 - Кик без мода выключен по умолчанию: включите `settings.require-client-mod: true`.
