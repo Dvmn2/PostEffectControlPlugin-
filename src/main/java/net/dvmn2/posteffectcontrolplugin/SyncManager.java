@@ -1,8 +1,11 @@
 package net.dvmn2.posteffectcontrolplugin;
 
+import net.dvmn2.posteffectcontrolplugin.api.ApplyOptions;
+import net.dvmn2.posteffectcontrolplugin.api.ClientState;
+import net.dvmn2.posteffectcontrolplugin.api.ClientStatus;
+import net.dvmn2.posteffectcontrolplugin.api.event.PlayerPostEffectClientStatusEvent;
+import net.dvmn2.posteffectcontrolplugin.api.event.PlayerPostEffectModDetectedEvent;
 import net.dvmn2.posteffectcontrolplugin.model.Applied;
-import net.dvmn2.posteffectcontrolplugin.model.ClientState;
-import net.dvmn2.posteffectcontrolplugin.model.ClientStatus;
 import net.dvmn2.posteffectcontrolplugin.model.EffectDef;
 import net.dvmn2.posteffectcontrolplugin.model.EffectDef.ParamDef;
 import net.dvmn2.posteffectcontrolplugin.util.Values;
@@ -40,7 +43,6 @@ public final class SyncManager {
     private static final long EXPIRE_PERIOD_TICKS = 10L;
     private static final long BRIDGE_PERIOD_TICKS = 100L;
     private static final long TICKS_PER_SECOND = 20L;
-    private static final int RGB_MASK = 0xFFFFFF;
 
     private final PostEffectControlPlugin plugin;
     private final Supplier<PostEffectSettings> settings;
@@ -50,6 +52,7 @@ public final class SyncManager {
     private final Map<UUID, String> lastSent = new HashMap<>();
     private final Map<UUID, ClientStatus> statuses = new HashMap<>();
     private final Map<UUID, Map<String, EffectDef>> caps = new HashMap<>();
+    private final Map<UUID, BukkitTask> modChecks = new HashMap<>();
 
     private @Nullable BukkitTask expireTask;
     private @Nullable BukkitTask bridgeTask;
@@ -85,6 +88,8 @@ public final class SyncManager {
             bridgeTask.cancel();
             bridgeTask = null;
         }
+        modChecks.values().forEach(BukkitTask::cancel);
+        modChecks.clear();
     }
 
     /**
@@ -198,21 +203,27 @@ public final class SyncManager {
     }
 
     /**
-     * Called when a client registers the mod channel: sends everything from scratch.
+     * Called when a client registers the mod channel: announces it with {@link PlayerPostEffectModDetectedEvent}
+     * and sends everything from scratch.
      */
     public void onChannelRegistered(Player player) {
         lastSent.remove(player.getUniqueId());
+        new PlayerPostEffectModDetectedEvent(player).callEvent();
         sync(player, true);
     }
 
     /**
-     * Drops all per-player state.
+     * Drops all per-player state and cancels the pending mod check.
      */
     public void onQuit(UUID uuid) {
         lastSent.remove(uuid);
         statuses.remove(uuid);
         caps.remove(uuid);
         bridge.forget(uuid);
+        BukkitTask check = modChecks.remove(uuid);
+        if (check != null) {
+            check.cancel();
+        }
     }
 
     /**
@@ -224,37 +235,27 @@ public final class SyncManager {
             return;
         }
         long delay = current.modCheckTimeoutSeconds() * TICKS_PER_SECOND;
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (!player.isOnline() || player.hasPermission(Permissions.BYPASS) || hasMod(player)) {
-                return;
-            }
-            player.kick(Lang.get(Lang.Key.KICK_NO_MOD, player));
-        }, delay);
+        BukkitTask previous = modChecks.put(player.getUniqueId(),
+                Bukkit.getScheduler().runTaskLater(plugin, () -> checkMod(player), delay));
+        if (previous != null) {
+            previous.cancel();
+        }
     }
 
     /**
-     * Records a status from the client mod and tells admins about new failures.
+     * Records a status from the client mod, tells admins about new failures and calls
+     * {@link PlayerPostEffectClientStatusEvent} when the state changed.
      */
     public void onClientStatus(Player player, ClientStatus status) {
         if (!player.isOnline()) {
             return;
         }
         ClientStatus previous = statuses.put(player.getUniqueId(), status);
-        if (status.state() != ClientState.FAILED) {
-            return;
+        if (status.state() == ClientState.FAILED) {
+            reportFailure(player, previous, status);
         }
-        if (previous != null && previous.state() == ClientState.FAILED
-                && previous.message().equals(status.message())) {
-            return;
-        }
-        plugin.getLogger().warning("Client of " + player.getName() + " failed to apply an effect: "
-                + status.message());
-        for (Player admin : Bukkit.getOnlinePlayers()) {
-            if (admin.hasPermission(Permissions.ADMIN)) {
-                admin.sendMessage(Lang.get(Lang.Key.ADMIN_CLIENT_FAILED, admin,
-                        Placeholder.unparsed("player", player.getName()),
-                        Placeholder.unparsed("text", status.message())));
-            }
+        if (previous == null || previous.state() != status.state()) {
+            new PlayerPostEffectClientStatusEvent(player, status, previous).callEvent();
         }
     }
 
@@ -268,6 +269,30 @@ public final class SyncManager {
         Map<String, EffectDef> previous = caps.put(player.getUniqueId(), reported);
         if (!reported.equals(previous)) {
             sync(player, true);
+        }
+    }
+
+    private void checkMod(Player player) {
+        modChecks.remove(player.getUniqueId());
+        if (!player.isOnline() || player.hasPermission(Permissions.BYPASS) || hasMod(player)) {
+            return;
+        }
+        player.kick(Lang.get(Lang.Key.KICK_NO_MOD, player));
+    }
+
+    private void reportFailure(Player player, @Nullable ClientStatus previous, ClientStatus status) {
+        if (previous != null && previous.state() == ClientState.FAILED
+                && previous.message().equals(status.message())) {
+            return;
+        }
+        plugin.getLogger().warning("Client of " + player.getName() + " failed to apply an effect: "
+                + status.message());
+        for (Player admin : Bukkit.getOnlinePlayers()) {
+            if (admin.hasPermission(Permissions.ADMIN)) {
+                admin.sendMessage(Lang.get(Lang.Key.ADMIN_CLIENT_FAILED, admin,
+                        Placeholder.unparsed("player", player.getName()),
+                        Placeholder.unparsed("text", status.message())));
+            }
         }
     }
 
@@ -352,7 +377,8 @@ public final class SyncManager {
                 Wire.writeString(out, item.layer().effectId());
                 out.writeInt(item.priority());
                 out.writeFloat(Values.clamp01(item.layer().intensity() * owner.intensity()));
-                out.writeInt(item.layer().color() < 0 ? Applied.COLOR_UNSET : item.layer().color() & RGB_MASK);
+                int color = item.layer().color();
+                out.writeInt(color < 0 ? Applied.COLOR_UNSET : color & ApplyOptions.RGB_MASK);
                 for (int i = 0; i < EffectDef.PARAM_COUNT; i++) {
                     out.writeFloat(item.params()[i]);
                 }

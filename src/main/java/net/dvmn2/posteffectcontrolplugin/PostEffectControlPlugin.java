@@ -45,7 +45,7 @@ public final class PostEffectControlPlugin extends JavaPlugin {
                 event.registrar().register(command.build(), "Manage post-processing effects of players"));
 
         getServer().getServicesManager().register(PostEffectApi.class,
-                new PostEffectApiImpl(effectManager, syncManager), this, ServicePriority.Normal);
+                new PostEffectApiImpl(effectManager, syncManager, registrySupplier), this, ServicePriority.Normal);
 
         effectManager.start();
         syncManager.start();

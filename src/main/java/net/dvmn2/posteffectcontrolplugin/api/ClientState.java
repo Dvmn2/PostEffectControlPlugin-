@@ -1,4 +1,4 @@
-package net.dvmn2.posteffectcontrolplugin.model;
+package net.dvmn2.posteffectcontrolplugin.api;
 
 import org.jetbrains.annotations.Nullable;
 

@@ -27,11 +27,12 @@ Package `net.dvmn2.posteffectcontrolplugin`:
 | `SyncManager` | builds each player's layer set, sends it to the mod, keeps the client's status and effect list, mod check, expiry and bridge tasks |
 | `ResourceControlBridge` | optional integration: gives packs through the ResourceControlPlugin API (called by reflection) |
 | `PostEffectApiImpl` | implementation of the public API |
-| `api.PostEffectApi`, `api.ApplyOptions` | public service interface and the immutable options record |
+| `api.PostEffectApi`, `api.ApplyOptions` and the other `api.*` types | public service interface, the immutable options record, results, read-only views (`ActiveEffect`, `ClientStatus`) |
+| `api.event.*` | Bukkit events of the API; fired by `EffectManager` and `SyncManager` |
 | `command.PostEffectCommand` | `/posteffect` Brigadier tree |
 | `listener.PostEffectListener` | join, quit and channel registration events |
 | `listener.ClientMessageListener` | receives status and effect-list messages from the mod (untrusted input) |
-| `model.Applied`, `EffectDef`, `ApplyResult`, `ClientState`, `ClientStatus` | immutable data types |
+| `model.Applied`, `EffectDef` | immutable data types |
 | `storage.EffectStore`, `AtomicWriter` | YAML reading/serialization and atomic, sequence-guarded file writes |
 | `util.Wire`, `Durations`, `Format`, `Values` | wire encoding shared with the mod; duration parsing; number formatting; clamping and color parsing |
 
@@ -58,15 +59,33 @@ if (api != null) {
 
 | Method | Description |
 |---|---|
-| `boolean apply(Player, String name, long durationMillis, ApplyOptions)` | grants an effect, a preset or a pack effect (`namespace:path`); the same name again replaces the earlier grant; false if the name is unknown or the layer limit would be exceeded |
-| `boolean apply(Player, String name, long durationMillis)` | same with default options |
-| `boolean remove(Player, String name)` | removes a grant; false if the player had none |
-| `void clear(Player)` | removes every grant |
+| `ApplyResult apply(Player, String name, long durationMillis, ApplyOptions)` | grants an effect, a preset or a pack effect (`namespace:path`); the same name again replaces the earlier grant |
+| `ApplyResult apply(Player, String name, long durationMillis)` | same with default options |
+| `RemoveResult remove(Player, String name)` | removes a grant |
+| `int clear(Player)` | removes every grant (each one separately); returns how many were removed |
+| `boolean has(Player, String name)` | whether the player has an active grant with this name |
+| `List<ActiveEffect> getEffects(Player)` | active grants in grant order (name, remaining time, intensity, fades, layer count) |
+| `List<String> getEffectNames()`, `List<String> getPresetNames()` | built-in effects and presets from `config.yml` |
 | `boolean hasMod(Player)` | whether the client has the companion mod |
+| `ClientStatus getClientStatus(Player)` | last status reported by the client, or null |
+| `List<String> getPackEffects(Player)` | pack effect ids the client reported |
 
-Constants: `DURATION_INFINITE` (-1) and `MAX_DURATION_MILLIS` (31 days; longer values are clamped). `ApplyOptions` is an immutable record (`intensity`, `color`, `fadeInMs`, `fadeOutMs`, parameters by index and by name); build it with `defaults()` and the `withX(...)` methods. Values are clamped on construction. Plugins that use the API should declare `depend: [PostEffectControlPlugin]` in their `plugin.yml`.
+Results: `ApplyResult` is `OK`, `UNKNOWN` (bad name), `LIMIT` (layer limit) or `CANCELLED` (an event handler); `RemoveResult` is `OK`, `NOT_FOUND` or `CANCELLED`. Every method needs an online player (`IllegalArgumentException` otherwise) and non-null arguments.
 
-Events: None.
+Constants: `DURATION_INFINITE` (-1) and `MAX_DURATION_MILLIS` (31 days; longer values are clamped). `ApplyOptions` is an immutable record (`intensity`, `color`, `fadeInMs`, `fadeOutMs`, parameters by index and by name); build it with `defaults()` and the `withX(...)` methods. Values are clamped on construction; parameter names must match `ApplyOptions.PARAM_NAME` (1 to 24 characters). Plugins that use the API should declare `depend: [PostEffectControlPlugin]` in their `plugin.yml`.
+
+### Events
+Package `net.dvmn2.posteffectcontrolplugin.api.event`. All are called on the main thread by `EffectManager` and `SyncManager`, so the API, the `/posteffect` command and the expiry timer behave the same.
+
+| Event | Cancellable | Called |
+|---|---|---|
+| `PlayerPostEffectApplyEvent` | yes | before a grant, after the name and the layer limit were checked; a handler may change the duration and the options; `getCause()` is `API` or `COMMAND`, `isReplacing()` tells about an earlier grant with the same name |
+| `PlayerPostEffectRemoveEvent` | yes | before a grant is removed by the API or the command; clearing calls it once per grant; not called for a replaced or expired grant |
+| `PlayerPostEffectExpireEvent` | no | after a grant of an online player ran out and was removed; not called for offline players |
+| `PlayerPostEffectModDetectedEvent` | no | when the client registers the mod channel, before the first layer message (effects granted here are included) |
+| `PlayerPostEffectClientStatusEvent` | no | when the client's `ClientState` changes (and on the first report); the status text comes from the client and is untrusted |
+
+A handler of the apply and remove events must not grant or remove effects of the same player. `/posteffect reload` re-reads `effects.yml` without events.
 
 ## Protocol
 | Channel | Direction | Protocol | Format |
@@ -77,7 +96,7 @@ Events: None.
 
 Compatibility rules:
 - The first field of every message is a VarInt protocol version. `SyncManager.PROTOCOL` and the mod's `PostEffectControlProtocol.PROTOCOL` must be equal and are increased on every format change.
-- A message with a different protocol is ignored silently on both sides. Plugin 2.x works only with mod 2.x.
+- A message with a different protocol is ignored silently on both sides. Compatibility is decided by the protocol version: plugin 3.x works with mod 2.x (protocol 4).
 - The mod is detected by the client registering `dvmn2:pe_sync`. Nothing is ever sent to a player without the mod.
 - Shaders are never sent over the network. Built-in effects live inside the mod; a pack effect must already be in the player's resources.
 

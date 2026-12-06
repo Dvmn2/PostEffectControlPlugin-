@@ -1,5 +1,7 @@
 package net.dvmn2.posteffectcontrolplugin.util;
 
+import net.dvmn2.posteffectcontrolplugin.api.PostEffectApi;
+
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -13,12 +15,12 @@ public final class Durations {
     /**
      * Marker for "never expires".
      */
-    public static final long INFINITE = -1L;
+    public static final long INFINITE = PostEffectApi.DURATION_INFINITE;
 
     /**
      * Longest finite duration, 31 days.
      */
-    public static final long MAX_MILLIS = 31L * 24L * 60L * 60L * 1000L;
+    public static final long MAX_MILLIS = PostEffectApi.MAX_DURATION_MILLIS;
 
     private static final Pattern PART = Pattern.compile("(\\d+(?:\\.\\d+)?)(ms|s|m|h|d)?");
     private static final double MILLIS_PER_SECOND = 1000.0;

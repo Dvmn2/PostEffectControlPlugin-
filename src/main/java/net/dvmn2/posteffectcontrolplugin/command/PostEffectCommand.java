@@ -21,9 +21,10 @@ import net.dvmn2.posteffectcontrolplugin.PostEffectSettings;
 import net.dvmn2.posteffectcontrolplugin.ResourceControlBridge;
 import net.dvmn2.posteffectcontrolplugin.SyncManager;
 import net.dvmn2.posteffectcontrolplugin.api.ApplyOptions;
+import net.dvmn2.posteffectcontrolplugin.api.ApplyResult;
+import net.dvmn2.posteffectcontrolplugin.api.ClientStatus;
+import net.dvmn2.posteffectcontrolplugin.api.EffectCause;
 import net.dvmn2.posteffectcontrolplugin.model.Applied;
-import net.dvmn2.posteffectcontrolplugin.model.ApplyResult;
-import net.dvmn2.posteffectcontrolplugin.model.ClientStatus;
 import net.dvmn2.posteffectcontrolplugin.model.EffectDef;
 import net.dvmn2.posteffectcontrolplugin.util.Durations;
 import net.dvmn2.posteffectcontrolplugin.util.Format;
@@ -45,7 +46,6 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /**
  * The /posteffect command.
@@ -71,10 +71,8 @@ public final class PostEffectCommand {
     private static final String ARG_DURATION = "duration";
     private static final String ARG_OPTIONS = "options";
 
-    private static final Pattern PARAM_NAME = Pattern.compile("[a-z0-9_]{1,24}");
     private static final List<String> DURATION_SUGGESTIONS = List.of("10s", "30s", "1m", "5m", "inf");
     private static final List<String> OPTION_KEYS = List.of("intensity=", "color=", "fadein=", "fadeout=");
-    private static final int PARAM_NAME_LENGTH = 2;
     private static final int DECIMALS = 2;
     private static final int PARAM_DECIMALS = 3;
 
@@ -170,11 +168,13 @@ public final class PostEffectCommand {
         List<Player> targets = resolvePlayers(ctx, ARG_PLAYERS);
         int applied = 0;
         for (Player player : targets) {
-            Integer result = giveTo(sender, player, name, durationMs, options);
-            if (result == null) {
+            GiveOutcome outcome = giveTo(sender, player, name, durationMs, options);
+            if (outcome == GiveOutcome.ABORT) {
                 return 0;
             }
-            applied += result;
+            if (outcome == GiveOutcome.GRANTED) {
+                applied++;
+            }
         }
         if (applied > 0) {
             send(sender, Lang.Key.GIVE_OK,
@@ -187,77 +187,103 @@ public final class PostEffectCommand {
 
     /**
      * Grants the effect to one player.
-     *
-     * @return 1 when granted, 0 when skipped for this player, null when the whole command must stop
      */
-    private @Nullable Integer giveTo(CommandSender sender, Player player, String name, long durationMs,
-                                     ApplyOptions options) {
-        boolean custom = EffectRegistry.isCustomId(name);
-        UUID uuid = player.getUniqueId();
-        if (custom) {
-            // A pack effect is checked against the list the client reported.
-            EffectDef def = sync.findEffect(uuid, name);
-            boolean capsKnown = sync.getCaps(uuid) != null;
-            boolean packBound = bridge.findPack(name) != null;
-            if (SyncManager.hasMod(player) && capsKnown && def == null && !packBound) {
-                send(sender, Lang.Key.EFFECT_UNAVAILABLE,
-                        Placeholder.unparsed("player", player.getName()), Placeholder.unparsed("effect", name));
-                return 0;
-            }
-            String badParam = findUnknownParam(def, options);
-            if (badParam != null) {
-                send(sender, Lang.Key.BAD_OPTION,
-                        Placeholder.unparsed("value", badParam + " (" + player.getName() + ")"));
-                return 0;
-            }
-        } else {
-            EffectDef builtin = registry.get().findBuiltin(name);
-            String badParam = findUnknownParam(builtin, options);
-            if (badParam != null) {
-                send(sender, Lang.Key.BAD_OPTION, Placeholder.unparsed("value", badParam));
-                return null;
-            }
+    private GiveOutcome giveTo(CommandSender sender, Player player, String name, long durationMs,
+                               ApplyOptions options) {
+        GiveOutcome checked = checkOptions(sender, player, name, options);
+        if (checked != GiveOutcome.CONTINUE) {
+            return checked;
         }
-
-        ApplyResult result = effects.apply(uuid, name, durationMs, options);
-        switch (result) {
-            case OK -> {
-                sync.sync(player, false);
-                if (!SyncManager.hasMod(player)) {
-                    send(sender, Lang.Key.GIVE_NO_MOD, Placeholder.unparsed("player", player.getName()));
-                } else if (custom && sync.findEffect(uuid, name) == null) {
-                    send(sender, Lang.Key.GIVE_PENDING,
-                            Placeholder.unparsed("player", player.getName()), Placeholder.unparsed("effect", name));
-                }
-                return 1;
-            }
+        ApplyResult result = effects.apply(player, name, durationMs, options, EffectCause.COMMAND);
+        return switch (result) {
+            case OK -> onGranted(sender, player, name);
             case LIMIT -> {
                 send(sender, Lang.Key.LAYER_LIMIT,
                         Placeholder.unparsed("player", player.getName()),
                         Placeholder.unparsed("max", Integer.toString(settings.get().maxLayersPerPlayer())));
-                return 0;
+                yield GiveOutcome.SKIPPED;
             }
-            default -> {
+            case CANCELLED -> {
+                send(sender, Lang.Key.GIVE_CANCELLED,
+                        Placeholder.unparsed("player", player.getName()), Placeholder.unparsed("effect", name));
+                yield GiveOutcome.SKIPPED;
+            }
+            case UNKNOWN -> {
                 send(sender, Lang.Key.EFFECT_NOT_FOUND, Placeholder.unparsed("effect", name));
-                return null;
+                yield GiveOutcome.ABORT;
             }
+        };
+    }
+
+    /**
+     * Checks the effect and the options against what is known about the player's client.
+     *
+     * @return {@link GiveOutcome#CONTINUE} when the effect can be given
+     */
+    private GiveOutcome checkOptions(CommandSender sender, Player player, String name, ApplyOptions options) {
+        if (!EffectRegistry.isCustomId(name)) {
+            String badParam = findUnknownParam(registry.get().findBuiltin(name), options);
+            if (badParam == null) {
+                return GiveOutcome.CONTINUE;
+            }
+            send(sender, Lang.Key.BAD_OPTION, Placeholder.unparsed("value", badParam));
+            return GiveOutcome.ABORT;
         }
+        // A pack effect is checked against the list the client reported.
+        UUID uuid = player.getUniqueId();
+        EffectDef def = sync.findEffect(uuid, name);
+        boolean capsKnown = sync.getCaps(uuid) != null;
+        boolean packBound = bridge.findPack(name) != null;
+        if (SyncManager.hasMod(player) && capsKnown && def == null && !packBound) {
+            send(sender, Lang.Key.EFFECT_UNAVAILABLE,
+                    Placeholder.unparsed("player", player.getName()), Placeholder.unparsed("effect", name));
+            return GiveOutcome.SKIPPED;
+        }
+        String badParam = findUnknownParam(def, options);
+        if (badParam != null) {
+            send(sender, Lang.Key.BAD_OPTION,
+                    Placeholder.unparsed("value", badParam + " (" + player.getName() + ")"));
+            return GiveOutcome.SKIPPED;
+        }
+        return GiveOutcome.CONTINUE;
+    }
+
+    private GiveOutcome onGranted(CommandSender sender, Player player, String name) {
+        sync.sync(player, false);
+        if (!SyncManager.hasMod(player)) {
+            send(sender, Lang.Key.GIVE_NO_MOD, Placeholder.unparsed("player", player.getName()));
+        } else if (EffectRegistry.isCustomId(name) && sync.findEffect(player.getUniqueId(), name) == null) {
+            send(sender, Lang.Key.GIVE_PENDING,
+                    Placeholder.unparsed("player", player.getName()), Placeholder.unparsed("effect", name));
+        }
+        return GiveOutcome.GRANTED;
     }
 
     private int remove(CommandContext<CommandSourceStack> ctx) {
         CommandSender sender = ctx.getSource().getSender();
         String name = effectName(ctx).toLowerCase(Locale.ROOT);
         int removed = 0;
+        int cancelled = 0;
         for (Player player : resolvePlayers(ctx, ARG_PLAYERS)) {
-            if (effects.remove(player.getUniqueId(), name)) {
-                removed++;
-                sync.sync(player, false);
+            switch (effects.remove(player, name, EffectCause.COMMAND)) {
+                case OK -> {
+                    removed++;
+                    sync.sync(player, false);
+                }
+                case CANCELLED -> {
+                    cancelled++;
+                    send(sender, Lang.Key.REMOVE_CANCELLED,
+                            Placeholder.unparsed("player", player.getName()), Placeholder.unparsed("effect", name));
+                }
+                case NOT_FOUND -> {
+                    // Nothing to report for this player; the summary below covers the case of nobody.
+                }
             }
         }
         if (removed > 0) {
             send(sender, Lang.Key.REMOVE_OK,
                     Placeholder.unparsed("effect", name), Placeholder.unparsed("count", Integer.toString(removed)));
-        } else {
+        } else if (cancelled == 0) {
             send(sender, Lang.Key.REMOVE_NONE, Placeholder.unparsed("effect", name));
         }
         return removed;
@@ -267,11 +293,16 @@ public final class PostEffectCommand {
         CommandSender sender = ctx.getSource().getSender();
         int count = 0;
         for (Player player : resolvePlayers(ctx, ARG_PLAYERS)) {
-            effects.clear(player.getUniqueId());
-            sync.sync(player, false);
-            count++;
+            if (effects.clear(player, EffectCause.COMMAND) > 0) {
+                sync.sync(player, false);
+                count++;
+            }
         }
-        send(sender, Lang.Key.CLEAR_OK, Placeholder.unparsed("count", Integer.toString(count)));
+        if (count > 0) {
+            send(sender, Lang.Key.CLEAR_OK, Placeholder.unparsed("count", Integer.toString(count)));
+        } else {
+            send(sender, Lang.Key.CLEAR_NONE);
+        }
         return count;
     }
 
@@ -563,12 +594,12 @@ public final class PostEffectCommand {
         if (!Float.isFinite(number)) {
             return null;
         }
-        if (key.length() == PARAM_NAME_LENGTH && key.charAt(0) == 'p' && Character.isDigit(key.charAt(1))) {
-            int index = key.charAt(1) - '0';
+        int index = Values.parseParamIndex(key);
+        if (index >= 0) {
             return index < ApplyOptions.PARAM_COUNT ? options.withParam(index, number) : null;
         }
         // Whether the name exists is checked for each player separately.
-        return PARAM_NAME.matcher(key).matches() ? options.withParam(key, number) : null;
+        return ApplyOptions.PARAM_NAME.matcher(key).matches() ? options.withParam(key, number) : null;
     }
 
     private static int fadeMillis(String value) {
@@ -594,6 +625,11 @@ public final class PostEffectCommand {
     private static void send(CommandSender sender, Lang.Key key, TagResolver... resolvers) {
         sender.sendMessage(Lang.get(key, sender, resolvers));
     }
+
+    /**
+     * Result of giving an effect to one player. {@code CONTINUE} is internal: the checks passed.
+     */
+    private enum GiveOutcome { GRANTED, SKIPPED, ABORT, CONTINUE }
 
     private record ParsedOptions(@Nullable ApplyOptions options, @Nullable String badToken) {
     }

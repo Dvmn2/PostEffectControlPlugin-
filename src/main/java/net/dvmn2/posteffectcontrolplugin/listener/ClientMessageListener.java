@@ -3,8 +3,9 @@ package net.dvmn2.posteffectcontrolplugin.listener;
 import net.dvmn2.posteffectcontrolplugin.EffectRegistry;
 import net.dvmn2.posteffectcontrolplugin.PostEffectControlPlugin;
 import net.dvmn2.posteffectcontrolplugin.SyncManager;
-import net.dvmn2.posteffectcontrolplugin.model.ClientState;
-import net.dvmn2.posteffectcontrolplugin.model.ClientStatus;
+import net.dvmn2.posteffectcontrolplugin.api.ApplyOptions;
+import net.dvmn2.posteffectcontrolplugin.api.ClientState;
+import net.dvmn2.posteffectcontrolplugin.api.ClientStatus;
 import net.dvmn2.posteffectcontrolplugin.model.EffectDef;
 import net.dvmn2.posteffectcontrolplugin.model.EffectDef.ParamDef;
 import net.dvmn2.posteffectcontrolplugin.util.Values;
@@ -40,8 +41,7 @@ public final class ClientMessageListener implements PluginMessageListener {
     private static final int MAX_NAME_BYTES = 512;
     private static final int MAX_PARAM_NAME_BYTES = 128;
     private static final int MAX_DISPLAY_NAME_CHARS = 48;
-    private static final int RGB_MASK = 0xFFFFFF;
-    private static final Pattern PARAM_NAME = Pattern.compile("[a-z0-9_]{1,24}");
+    private static final Pattern CONTROL_CHARS = Pattern.compile("\\p{Cntrl}");
 
     private final PostEffectControlPlugin plugin;
     private final SyncManager syncManager;
@@ -110,7 +110,7 @@ public final class ClientMessageListener implements PluginMessageListener {
                 continue;
             }
             map.put(id, new EffectDef(id, true, sanitize(displayName, MAX_DISPLAY_NAME_CHARS), flashing, overHud,
-                    Float.isFinite(intensity) ? Values.clamp01(intensity) : 1f, color & RGB_MASK, params));
+                    Float.isFinite(intensity) ? Values.clamp01(intensity) : 1f, color & ApplyOptions.RGB_MASK, params));
         }
         return map;
     }
@@ -125,7 +125,7 @@ public final class ClientMessageListener implements PluginMessageListener {
             float def = in.readFloat();
             float min = in.readFloat();
             float max = in.readFloat();
-            if (PARAM_NAME.matcher(name).matches() && index >= 0 && index < EffectDef.PARAM_COUNT
+            if (ApplyOptions.PARAM_NAME.matcher(name).matches() && index >= 0 && index < EffectDef.PARAM_COUNT
                     && Float.isFinite(def) && Float.isFinite(min) && Float.isFinite(max)
                     && usedIndexes.add(index) && usedNames.add(name)) {
                 params.add(new ParamDef(name, index, def, Math.min(min, max), Math.max(min, max)));
@@ -135,7 +135,7 @@ public final class ClientMessageListener implements PluginMessageListener {
     }
 
     private static String sanitize(String text, int maxChars) {
-        String cleaned = text.replaceAll("\\p{Cntrl}", " ").trim();
+        String cleaned = CONTROL_CHARS.matcher(text).replaceAll(" ").trim();
         return cleaned.length() > maxChars ? cleaned.substring(0, maxChars) : cleaned;
     }
 }

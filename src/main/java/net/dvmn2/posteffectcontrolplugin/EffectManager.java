@@ -1,13 +1,19 @@
 package net.dvmn2.posteffectcontrolplugin;
 
 import net.dvmn2.posteffectcontrolplugin.api.ApplyOptions;
+import net.dvmn2.posteffectcontrolplugin.api.ApplyResult;
+import net.dvmn2.posteffectcontrolplugin.api.EffectCause;
+import net.dvmn2.posteffectcontrolplugin.api.RemoveResult;
+import net.dvmn2.posteffectcontrolplugin.api.event.PlayerPostEffectApplyEvent;
+import net.dvmn2.posteffectcontrolplugin.api.event.PlayerPostEffectExpireEvent;
+import net.dvmn2.posteffectcontrolplugin.api.event.PlayerPostEffectRemoveEvent;
 import net.dvmn2.posteffectcontrolplugin.model.Applied;
-import net.dvmn2.posteffectcontrolplugin.model.ApplyResult;
 import net.dvmn2.posteffectcontrolplugin.model.EffectDef;
 import net.dvmn2.posteffectcontrolplugin.storage.EffectStore;
 import net.dvmn2.posteffectcontrolplugin.util.Durations;
 import net.dvmn2.posteffectcontrolplugin.util.Values;
 import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.Nullable;
 
@@ -33,7 +39,6 @@ public final class EffectManager {
      * Period of the flush of unsaved changes, ticks (30 seconds).
      */
     private static final long FLUSH_INTERVAL_TICKS = 600L;
-    private static final int PARAM_NAME_LENGTH = 2;
 
     private final PostEffectControlPlugin plugin;
     private final Supplier<PostEffectSettings> settings;
@@ -92,84 +97,86 @@ public final class EffectManager {
     }
 
     /**
-     * Grants an effect or a preset to a player.
+     * Grants an effect or a preset to an online player. Calls {@link PlayerPostEffectApplyEvent} before the
+     * state changes.
      *
      * @param durationMs duration in milliseconds, {@link Durations#INFINITE} for never
+     * @param cause      what triggered the grant
      */
-    public ApplyResult apply(UUID uuid, String name, long durationMs, ApplyOptions options) {
+    public ApplyResult apply(Player player, String name, long durationMs, ApplyOptions options,
+                             EffectCause cause) {
         String key = name.toLowerCase(Locale.ROOT);
         EffectRegistry reg = registry.get();
         EffectRegistry.Preset preset = reg.findPreset(key);
         EffectDef def = reg.findBuiltin(key);
-        boolean custom = def == null && preset == null && EffectRegistry.isCustomId(key);
-        if (preset == null && def == null && !custom) {
+        if (preset == null && def == null && !EffectRegistry.isCustomId(key)) {
             return ApplyResult.UNKNOWN;
         }
 
-        List<Applied.Layer> layers = new ArrayList<>();
+        List<Applied.Layer> presetLayers = new ArrayList<>();
         if (preset != null) {
-            addPresetLayers(layers, reg, preset);
-        } else if (def != null) {
-            layers.add(builtinLayer(def, options));
-        } else {
-            Integer color = options.color();
-            layers.add(rawLayer(key, 1f, color == null ? Applied.COLOR_UNSET : color,
-                    options.paramsByIndex(), options.paramsByName()));
+            addPresetLayers(presetLayers, reg, preset);
         }
-        if (layers.isEmpty()) {
+        int layerCount = preset == null ? 1 : presetLayers.size();
+        if (layerCount == 0) {
             return ApplyResult.UNKNOWN;
         }
 
-        LinkedHashMap<String, Applied> grants = data.computeIfAbsent(uuid, k -> new LinkedHashMap<>());
-        int others = 0;
-        for (Applied other : grants.values()) {
-            if (!other.source().equals(key)) {
-                others += other.layers().size();
-            }
-        }
-        PostEffectSettings current = settings.get();
-        if (others + layers.size() > current.maxLayersPerPlayer()) {
+        UUID uuid = player.getUniqueId();
+        LinkedHashMap<String, Applied> existing = data.get(uuid);
+        if (exceedsLayerLimit(existing, key, layerCount)) {
             return ApplyResult.LIMIT;
         }
 
-        int fadeIn = options.fadeInMs() != null ? options.fadeInMs() : current.defaultFadeInMs();
-        int fadeOut = options.fadeOutMs() != null ? options.fadeOutMs() : current.defaultFadeOutMs();
-        float intensity = options.intensity() != null ? options.intensity() : 1f;
-        long clamped = durationMs < 0 ? Durations.INFINITE : Math.min(durationMs, Durations.MAX_MILLIS);
-        long end = clamped < 0 ? Durations.INFINITE : System.currentTimeMillis() + clamped;
-
-        // Granting again moves the grant to the end, which is the top layer.
-        grants.remove(key);
-        grants.put(key, new Applied(key, layers, intensity, end, fadeIn, fadeOut));
-        dirty = true;
+        PlayerPostEffectApplyEvent event = new PlayerPostEffectApplyEvent(player, key, durationMs, options,
+                existing != null && existing.containsKey(key), cause);
+        if (!event.callEvent()) {
+            return ApplyResult.CANCELLED;
+        }
+        ApplyOptions finalOptions = event.getOptions();
+        List<Applied.Layer> layers = preset != null
+                ? presetLayers
+                : List.of(def != null ? builtinLayer(def, finalOptions) : customLayer(key, finalOptions));
+        store(uuid, key, layers, finalOptions, event.getDurationMillis());
         return ApplyResult.OK;
     }
 
     /**
-     * Removes one grant; returns false when the player had none with this name.
+     * Removes one grant of an online player. Calls {@link PlayerPostEffectRemoveEvent} before the removal.
+     *
+     * @param cause what triggered the removal
      */
-    public boolean remove(UUID uuid, String name) {
-        LinkedHashMap<String, Applied> grants = data.get(uuid);
-        if (grants == null || grants.remove(name.toLowerCase(Locale.ROOT)) == null) {
-            return false;
+    public RemoveResult remove(Player player, String name, EffectCause cause) {
+        String key = name.toLowerCase(Locale.ROOT);
+        LinkedHashMap<String, Applied> grants = data.get(player.getUniqueId());
+        if (grants == null || !grants.containsKey(key)) {
+            return RemoveResult.NOT_FOUND;
         }
-        if (grants.isEmpty()) {
-            data.remove(uuid);
+        if (!new PlayerPostEffectRemoveEvent(player, key, cause).callEvent()) {
+            return RemoveResult.CANCELLED;
         }
-        dirty = true;
-        return true;
+        // A handler may have changed the grants, so look the grant up again.
+        return removeGrant(player.getUniqueId(), key) ? RemoveResult.OK : RemoveResult.NOT_FOUND;
     }
 
     /**
-     * Removes every grant of a player; returns false when there was none.
+     * Removes every grant of an online player, one by one (each removal can be cancelled).
+     *
+     * @param cause what triggered the removal
+     * @return number of grants removed
      */
-    public boolean clear(UUID uuid) {
-        LinkedHashMap<String, Applied> grants = data.remove(uuid);
-        if (grants == null || grants.isEmpty()) {
-            return false;
+    public int clear(Player player, EffectCause cause) {
+        LinkedHashMap<String, Applied> grants = data.get(player.getUniqueId());
+        if (grants == null) {
+            return 0;
         }
-        dirty = true;
-        return true;
+        int removed = 0;
+        for (String key : List.copyOf(grants.keySet())) {
+            if (remove(player, key, cause) == RemoveResult.OK) {
+                removed++;
+            }
+        }
+        return removed;
     }
 
     /**
@@ -181,24 +188,76 @@ public final class EffectManager {
     }
 
     /**
-     * Removes expired grants.
+     * Removes expired grants and calls {@link PlayerPostEffectExpireEvent} for online players, after all
+     * removals are done (handlers may change the grants).
      *
      * @return players that lost something
      */
     public Set<UUID> expire(long now) {
         Set<UUID> changed = new HashSet<>();
+        List<ExpiredGrant> expired = new ArrayList<>();
         Iterator<Map.Entry<UUID, LinkedHashMap<String, Applied>>> iterator = data.entrySet().iterator();
         while (iterator.hasNext()) {
             Map.Entry<UUID, LinkedHashMap<String, Applied>> entry = iterator.next();
-            if (entry.getValue().values().removeIf(applied -> applied.isExpired(now))) {
-                changed.add(entry.getKey());
-                dirty = true;
+            Iterator<Applied> grants = entry.getValue().values().iterator();
+            while (grants.hasNext()) {
+                Applied applied = grants.next();
+                if (applied.isExpired(now)) {
+                    grants.remove();
+                    expired.add(new ExpiredGrant(entry.getKey(), applied.source()));
+                    changed.add(entry.getKey());
+                    dirty = true;
+                }
             }
             if (entry.getValue().isEmpty()) {
                 iterator.remove();
             }
         }
+        for (ExpiredGrant grant : expired) {
+            Player player = Bukkit.getPlayer(grant.uuid());
+            if (player != null) {
+                new PlayerPostEffectExpireEvent(player, grant.name()).callEvent();
+            }
+        }
         return changed;
+    }
+
+    private boolean exceedsLayerLimit(@Nullable Map<String, Applied> grants, String key, int adding) {
+        int others = 0;
+        if (grants != null) {
+            for (Applied other : grants.values()) {
+                if (!other.source().equals(key)) {
+                    others += other.layers().size();
+                }
+            }
+        }
+        return others + adding > settings.get().maxLayersPerPlayer();
+    }
+
+    private void store(UUID uuid, String key, List<Applied.Layer> layers, ApplyOptions options, long durationMs) {
+        PostEffectSettings current = settings.get();
+        int fadeIn = options.fadeInMs() != null ? options.fadeInMs() : current.defaultFadeInMs();
+        int fadeOut = options.fadeOutMs() != null ? options.fadeOutMs() : current.defaultFadeOutMs();
+        float intensity = options.intensity() != null ? options.intensity() : 1f;
+        long end = durationMs < 0 ? Durations.INFINITE : System.currentTimeMillis() + durationMs;
+
+        LinkedHashMap<String, Applied> grants = data.computeIfAbsent(uuid, k -> new LinkedHashMap<>());
+        // Granting again moves the grant to the end, which is the top layer.
+        grants.remove(key);
+        grants.put(key, new Applied(key, layers, intensity, end, fadeIn, fadeOut));
+        dirty = true;
+    }
+
+    private boolean removeGrant(UUID uuid, String key) {
+        LinkedHashMap<String, Applied> grants = data.get(uuid);
+        if (grants == null || grants.remove(key) == null) {
+            return false;
+        }
+        if (grants.isEmpty()) {
+            data.remove(uuid);
+        }
+        dirty = true;
+        return true;
     }
 
     private void addPresetLayers(List<Applied.Layer> layers, EffectRegistry reg, EffectRegistry.Preset preset) {
@@ -217,6 +276,12 @@ public final class EffectManager {
                         color != null ? color : Applied.COLOR_UNSET, Map.of(), presetLayer.params()));
             }
         }
+    }
+
+    private static Applied.Layer customLayer(String id, ApplyOptions options) {
+        Integer color = options.color();
+        return rawLayer(id, 1f, color == null ? Applied.COLOR_UNSET : color, options.paramsByIndex(),
+                options.paramsByName());
     }
 
     private static Applied.Layer builtinLayer(EffectDef def, ApplyOptions options) {
@@ -252,7 +317,7 @@ public final class EffectManager {
 
     private static void putNamedOrIndexed(float[] params, Map<String, Float> named, String name, float value) {
         String lower = name.toLowerCase(Locale.ROOT);
-        int index = parseIndexName(lower);
+        int index = Values.parseParamIndex(lower);
         if (index >= 0 && index < params.length) {
             params[index] = value;
         } else {
@@ -266,7 +331,7 @@ public final class EffectManager {
         if (param != null) {
             index = param.index();
         } else {
-            int parsed = parseIndexName(name);
+            int parsed = Values.parseParamIndex(name);
             if (parsed >= 0) {
                 index = parsed;
                 param = def.findParamByIndex(index);
@@ -276,16 +341,6 @@ public final class EffectManager {
             return;
         }
         params[index] = param != null ? Math.max(param.min(), Math.min(param.max(), value)) : value;
-    }
-
-    /**
-     * Returns N for a name like {@code pN}, otherwise -1.
-     */
-    private static int parseIndexName(String name) {
-        if (name.length() == PARAM_NAME_LENGTH && name.charAt(0) == 'p' && Character.isDigit(name.charAt(1))) {
-            return name.charAt(1) - '0';
-        }
-        return -1;
     }
 
     private void flushAsync() {
@@ -311,5 +366,8 @@ public final class EffectManager {
         Map<UUID, List<Applied>> copy = new HashMap<>();
         data.forEach((uuid, grants) -> copy.put(uuid, List.copyOf(grants.values())));
         return copy;
+    }
+
+    private record ExpiredGrant(UUID uuid, String name) {
     }
 }

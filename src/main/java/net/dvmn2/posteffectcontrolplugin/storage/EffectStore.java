@@ -1,5 +1,6 @@
 package net.dvmn2.posteffectcontrolplugin.storage;
 
+import net.dvmn2.posteffectcontrolplugin.api.ApplyOptions;
 import net.dvmn2.posteffectcontrolplugin.model.Applied;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -41,7 +42,6 @@ public final class EffectStore {
 
     private static final int FORMAT_VERSION = 1;
     private static final String FILE_NAME = "effects.yml";
-    private static final int RGB_MASK = 0xFFFFFF;
 
     private final File file;
     private final Logger logger;
@@ -173,7 +173,7 @@ public final class EffectStore {
         }
         int color = Applied.COLOR_UNSET;
         if (raw.get("color") instanceof Number number && number.intValue() >= 0) {
-            color = number.intValue() & RGB_MASK;
+            color = number.intValue() & ApplyOptions.RGB_MASK;
         }
         float intensity = raw.get("intensity") instanceof Number number ? number.floatValue() : 1f;
         return new Applied.Layer(effectId, intensity, color, params, named);

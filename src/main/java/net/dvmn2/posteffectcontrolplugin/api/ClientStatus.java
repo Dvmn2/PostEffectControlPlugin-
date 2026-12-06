@@ -1,4 +1,4 @@
-package net.dvmn2.posteffectcontrolplugin.model;
+package net.dvmn2.posteffectcontrolplugin.api;
 
 /**
  * Last status reported by a player's client mod.

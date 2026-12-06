@@ -1,5 +1,6 @@
 package net.dvmn2.posteffectcontrolplugin.model;
 
+import net.dvmn2.posteffectcontrolplugin.api.ApplyOptions;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
@@ -30,7 +31,7 @@ public record EffectDef(
         List<ParamDef> params
 ) {
 
-    public static final int PARAM_COUNT = 8;
+    public static final int PARAM_COUNT = ApplyOptions.PARAM_COUNT;
 
     /**
      * A named parameter mapped to the shader parameter {@code p<index>}.

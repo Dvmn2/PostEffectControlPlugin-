@@ -1,12 +1,14 @@
 package net.dvmn2.posteffectcontrolplugin.util;
 
+import net.dvmn2.posteffectcontrolplugin.api.ApplyOptions;
+
 /**
  * Small helpers for effect values.
  */
 public final class Values {
 
-    private static final int RGB_MASK = 0xFFFFFF;
     private static final int HEX_RADIX = 16;
+    private static final int PARAM_INDEX_NAME_LENGTH = 2;
     private static final int HEX_COLOR_LENGTH = 6;
 
     private Values() {
@@ -37,6 +39,16 @@ public final class Values {
         if (hex.length() != HEX_COLOR_LENGTH) {
             throw new IllegalArgumentException(text);
         }
-        return Integer.parseInt(hex, HEX_RADIX) & RGB_MASK;
+        return Integer.parseInt(hex, HEX_RADIX) & ApplyOptions.RGB_MASK;
+    }
+
+    /**
+     * Returns N for a parameter name like {@code pN} (a single digit), otherwise -1.
+     */
+    public static int parseParamIndex(String name) {
+        if (name.length() == PARAM_INDEX_NAME_LENGTH && name.charAt(0) == 'p' && Character.isDigit(name.charAt(1))) {
+            return name.charAt(1) - '0';
+        }
+        return -1;
     }
 }

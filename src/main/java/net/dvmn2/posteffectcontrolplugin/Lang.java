@@ -31,12 +31,15 @@ public final class Lang {
         BAD_DURATION,
         BAD_OPTION,
         LAYER_LIMIT,
+        GIVE_CANCELLED,
         GIVE_OK,
         GIVE_NO_MOD,
         GIVE_PENDING,
         REMOVE_OK,
         REMOVE_NONE,
+        REMOVE_CANCELLED,
         CLEAR_OK,
+        CLEAR_NONE,
         GET_HEADER,
         GET_ENTRY,
         GET_NONE,
@@ -89,6 +92,9 @@ public final class Lang {
         put(Key.LAYER_LIMIT,
                 "<red>У игрока <player> слишком много слоёв (лимит <max>). Сначала снимите что-нибудь.",
                 "<red>Player <player> has too many layers (limit <max>). Remove something first.");
+        put(Key.GIVE_CANCELLED,
+                "<yellow>Выдача эффекта '<effect>' игроку <player> отменена другим плагином.",
+                "<yellow>Giving effect '<effect>' to <player> was cancelled by another plugin.");
         put(Key.GIVE_OK,
                 "<green>Эффект '<effect>' выдан: игроков <count>, длительность <duration>.",
                 "<green>Effect '<effect>' applied to <count> player(s), duration <duration>.");
@@ -106,9 +112,16 @@ public final class Lang {
         put(Key.REMOVE_NONE,
                 "<yellow>Ни у кого из выбранных игроков нет эффекта '<effect>'.",
                 "<yellow>None of the selected players has effect '<effect>'.");
+        put(Key.REMOVE_CANCELLED,
+                "<yellow>Снятие эффекта '<effect>' у игрока <player> отменено другим плагином.",
+                "<yellow>Removing effect '<effect>' from <player> was cancelled by another plugin.");
         put(Key.CLEAR_OK,
                 "<green>Все эффекты сняты у игроков: <count>.",
                 "<green>All effects cleared for <count> player(s).");
+        put(Key.CLEAR_NONE,
+                "<yellow>Эффекты не сняты: у выбранных игроков их нет или снятие отменено другим плагином.",
+                "<yellow>Nothing was cleared: the selected players have no effects or removal was cancelled "
+                        + "by another plugin.");
         put(Key.GET_HEADER,
                 "<green>Эффекты игрока <player>:",
                 "<green>Effects of <player>:");

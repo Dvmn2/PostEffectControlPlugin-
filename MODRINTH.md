@@ -12,7 +12,7 @@ Paper plugin that applies screen effects (freeze, blur, glitch, vignette and mor
 - Optional automatic delivery of resource packs through ResourceControlPlugin
 - Optional kick for players without the client mod
 - Messages in Russian and English
-- API for other plugins
+- API and events for other plugins
 
 ## Requirements
 - Paper 1.21.11, Java 21
@@ -143,7 +143,7 @@ Without the mod nothing is drawn, but the plugin still stores the effects and ap
 | An effect is too weak or hidden | The player may have set a lower maximum strength or hidden flashing effects such as `glitch` |
 | Nothing changes after editing a file by hand | Run `/posteffect reload` |
 | Players are not kicked without the mod | `settings.require-client-mod` is `false` by default; set it to `true` |
-| Mod and plugin do not work together | Plugin 2.x needs mod 2.x; install matching versions |
+| Mod and plugin do not work together | Plugin 3.x needs mod 2.x (protocol 4); install matching versions |
 
 ## License
 All rights reserved.
@@ -160,7 +160,7 @@ Paper-плагин, который на заданное время наклад
 - Приоритеты слоёв определяют, какой эффект рисуется сверху
 - Необязательная автоматическая выдача ресурспаков через ResourceControlPlugin
 - Необязательный кик игроков без клиентского мода
-- Сообщения на русском и английском, API для других плагинов
+- Сообщения на русском и английском, API и события для других плагинов
 
 ### Требования и установка
 Paper 1.21.11, Java 21. Чтобы видеть эффекты, игрокам нужен клиентский мод `PostEffectControl`. Положите `PostEffectControlPlugin-<версия>.jar` в `plugins`, запустите сервер и выдайте эффект: `/posteffect give <игрок> freeze 30s`.
