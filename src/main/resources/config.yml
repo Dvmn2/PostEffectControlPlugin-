@@ -27,7 +27,7 @@ settings:
 
   # Allow effects that come from resource packs (identifiers like namespace:path). Default: true.
   # If false, such effects are neither accepted by commands nor sent to clients.
-  # The player must also allow them in the client mod (the mod's own setting is off by default).
+  # The player can still turn them off in the client mod (the mod's own setting is on by default).
   allow-pack-effects: true
 
   # If ResourceControlPlugin 2.0.0 or newer is installed, give players the packs listed in

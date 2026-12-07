@@ -4,7 +4,7 @@ Paper plugin that applies post-processing effects (freeze, blur, glitch, effects
 
 ## Requirements
 - Minecraft 1.21.11, Paper, Java 21
-- Companion mod `PostEffectControl` >= 2.0.0 (protocol 4). The plugin works without it, but effects are drawn only on clients that have the mod.
+- Companion mod `PostEffectControl` >= 3.0.0 (protocol 4). The plugin works without it, but effects are drawn only on clients that have the mod.
 - Optional: `ResourceControlPlugin` >= 2.0.0, to deliver resource packs with effects automatically (softdepend)
 
 ## Build and run
@@ -96,7 +96,7 @@ A handler of the apply and remove events must not grant or remove effects of the
 
 Compatibility rules:
 - The first field of every message is a VarInt protocol version. `SyncManager.PROTOCOL` and the mod's `PostEffectControlProtocol.PROTOCOL` must be equal and are increased on every format change.
-- A message with a different protocol is ignored silently on both sides. Compatibility is decided by the protocol version: plugin 3.x works with mod 2.x (protocol 4).
+- A message with a different protocol is ignored silently on both sides. Compatibility is decided by the protocol version: plugin 3.x works with mod 3.x (protocol 4).
 - The mod is detected by the client registering `dvmn2:pe_sync`. Nothing is ever sent to a player without the mod.
 - Shaders are never sent over the network. Built-in effects live inside the mod; a pack effect must already be in the player's resources.
 

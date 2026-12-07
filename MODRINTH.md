@@ -130,9 +130,9 @@ Files in `plugins/PostEffectControlPlugin/`:
 - Data written by plugin 1.x is not read by 2.0.0: effects given before the update are lost.
 
 ## Companion mod
-The `PostEffectControl` client mod draws the effects. It contains the built-in effects itself; effects from resource packs must already be in the player's resources (installed by hand or delivered by ResourceControlPlugin). Players can switch effects off, cap their strength and hide flashing effects at any time, and the server cannot override this. By default the mod does not report the effects from a player's own resource packs; the player has to allow it.
+The `PostEffectControl` client mod draws the effects. It contains the built-in effects itself; effects from resource packs must already be in the player's resources (installed by hand or delivered by ResourceControlPlugin). Players can switch effects off, cap their strength and hide flashing effects at any time, and the server cannot override this. By default the mod reports the effects from a player's own resource packs; the player can turn this off with `/pe packeffects false`.
 
-Without the mod nothing is drawn, but the plugin still stores the effects and applies them when the player joins with the mod. Related settings: `settings.require-client-mod`, `settings.mod-check-timeout-seconds`, `settings.allow-pack-effects`. The mod needs version 2.0.0 or newer.
+Without the mod nothing is drawn, but the plugin still stores the effects and applies them when the player joins with the mod. Related settings: `settings.require-client-mod`, `settings.mod-check-timeout-seconds`, `settings.allow-pack-effects`. The mod needs version 3.0.0 or newer.
 
 ## Troubleshooting
 | Problem | Solution |
@@ -143,7 +143,7 @@ Without the mod nothing is drawn, but the plugin still stores the effects and ap
 | An effect is too weak or hidden | The player may have set a lower maximum strength or hidden flashing effects such as `glitch` |
 | Nothing changes after editing a file by hand | Run `/posteffect reload` |
 | Players are not kicked without the mod | `settings.require-client-mod` is `false` by default; set it to `true` |
-| Mod and plugin do not work together | Plugin 3.x needs mod 2.x (protocol 4); install matching versions |
+| Mod and plugin do not work together | Plugin 3.x needs mod 3.x (protocol 4); install matching versions |
 
 ## License
 All rights reserved.
@@ -182,7 +182,7 @@ Paper 1.21.11, Java 21. Чтобы видеть эффекты, игрокам �
 В `plugins/PostEffectControlPlugin/` лежат `config.yml` и `effects.yml` (выданные эффекты, включая офлайн-игроков). Для резервной копии скопируйте файлы: они пишутся атомарно. Для сброса остановите сервер, удалите `effects.yml` и запустите сервер. Данные версии 1.x не читаются, выданные до обновления эффекты будут потеряны.
 
 ### Парный мод
-Клиентский мод `PostEffectControl` рисует эффекты. Встроенные эффекты уже в моде; эффекты из ресурспаков должны быть в ресурсах игрока (установлены вручную или доставлены через ResourceControlPlugin). Игрок в любой момент может выключить эффекты, ограничить их силу и скрыть мигающие, сервер этого обойти не может. По умолчанию мод не сообщает серверу эффекты из ресурспаков игрока: игрок должен разрешить это сам. Нужен мод версии 2.0.0 или новее.
+Клиентский мод `PostEffectControl` рисует эффекты. Встроенные эффекты уже в моде; эффекты из ресурспаков должны быть в ресурсах игрока (установлены вручную или доставлены через ResourceControlPlugin). Игрок в любой момент может выключить эффекты, ограничить их силу и скрыть мигающие, сервер этого обойти не может. По умолчанию мод сообщает серверу эффекты из ресурспаков игрока; игрок может отключить это командой `/pe packeffects false`. Нужен мод версии 3.0.0 или новее.
 
 ### Решение проблем
 - Игрок ничего не видит: `/posteffect get <игрок>`. Мод может быть не установлен или выключен игроком, текст ошибки в статусе подскажет причину.
